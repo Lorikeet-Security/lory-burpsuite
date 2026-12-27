@@ -261,8 +261,8 @@ public class FindingsPanel {
         JPanel detailActionBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         detailActionBar.setOpaque(false);
 
-        detailPushTalonButton = new JButton("Create Finding");
-        detailPushTalonButton.setToolTipText("Create a finding in a Talon project/engagement");
+        detailPushTalonButton = new JButton("Push to Talon");
+        detailPushTalonButton.setToolTipText("Push the selected finding(s) to a Talon project or engagement");
         detailPushTalonButton.addActionListener(e -> pushSelectedToTalon());
         detailActionBar.add(detailPushTalonButton);
 
@@ -301,9 +301,9 @@ public class FindingsPanel {
         boolean canRetest = lorikeetApi.canRequestRetest();
 
         pushTalonButton.setVisible(consultant);
-        detailPushTalonButton.setVisible(consultant);
+        detailPushTalonButton.setVisible(true);
         if (popupPushTalonItem != null) {
-            popupPushTalonItem.setVisible(consultant);
+            popupPushTalonItem.setVisible(true);
         }
 
         detailRetestButton.setVisible(canRetest);
