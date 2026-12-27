@@ -34,6 +34,8 @@ public class LorikeetAPI {
 
     private static final String PREF_API_URL = "lorikeet.api_url";
     private static final String PREF_API_KEY = "lorikeet.api_key";
+    private static final String PREF_ENGAGEMENT_ID = "lorikeet.engagement_id";
+    private static final String PREF_SCOPES = "lorikeet.scopes";
     private static final String DEFAULT_API_URL = "https://lorikeetsecurity.com";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Duration LORY_REVIEW_TIMEOUT = Duration.ofSeconds(60);
@@ -50,6 +52,8 @@ public class LorikeetAPI {
 
     private volatile String apiUrl;
     private volatile String apiKey;
+    private volatile String savedEngagementId = "";
+    private volatile String savedScopes = "";
 
     /**
      * Creates a new API client, loading persisted settings from Burp.
@@ -88,6 +92,10 @@ public class LorikeetAPI {
             this.apiUrl = DEFAULT_API_URL;
         }
         this.apiKey = (storedKey != null) ? storedKey : "";
+        String storedEngagementId = prefs.getString(PREF_ENGAGEMENT_ID);
+        this.savedEngagementId = (storedEngagementId != null) ? storedEngagementId.trim() : "";
+        String storedScopes = prefs.getString(PREF_SCOPES);
+        this.savedScopes = (storedScopes != null) ? storedScopes.trim() : "";
     }
 
     /**
@@ -114,6 +122,51 @@ public class LorikeetAPI {
     /** Returns the configured API key. */
     public String getApiKey() {
         return apiKey;
+    }
+
+    /** Returns {@code true} if a non-blank API key is configured. */
+    public boolean isConfigured() {
+        return apiKey != null && !apiKey.isBlank();
+    }
+
+    /** Returns the last saved engagement ID, or empty string if none. */
+    public String getSavedEngagementId() {
+        return savedEngagementId;
+    }
+
+    /** Persists the engagement ID in Burp's global user-level preferences. */
+    public void saveEngagementId(String engagementId) {
+        this.savedEngagementId = (engagementId != null) ? engagementId.trim() : "";
+        burpApi.persistence().preferences().setString(PREF_ENGAGEMENT_ID, this.savedEngagementId);
+    }
+
+    /** Returns the comma-separated scopes reported by the last {@code ping} check. */
+    public String getSavedScopes() {
+        return savedScopes;
+    }
+
+    /** Returns {@code true} if the connected token carries the given MCP scope. */
+    public boolean hasScope(String scope) {
+        if (scope == null || scope.isBlank() || savedScopes == null || savedScopes.isBlank()) {
+            return false;
+        }
+        String target = scope.trim().toLowerCase(Locale.ROOT);
+        for (String part : savedScopes.split(",")) {
+            if (part.trim().toLowerCase(Locale.ROOT).equals(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns {@code true} when the token has {@code findings:write} (Consultant / Admin mode). */
+    public boolean isConsultantMode() {
+        return hasScope("findings:write");
+    }
+
+    /** Returns {@code true} when the token can request retests ({@code retest:request} or Consultant mode). */
+    public boolean canRequestRetest() {
+        return hasScope("retest:request") || isConsultantMode();
     }
 
     /**
@@ -219,15 +272,83 @@ public class LorikeetAPI {
      */
     public String authenticate(String testApiUrl, String testApiKey) {
         try {
-            String text = callTool("ping", Map.of(), testApiUrl, testApiKey);
-            Map<String, Object> parsed = parseJsonObjectOrEmpty(text);
-            if (Boolean.TRUE.equals(parsed.get("pong")) || "true".equals(JsonCodec.asString(parsed.get("pong")))) {
-                return "OK";
-            }
-            return "Unexpected response from server";
+            authenticateDetailed(testApiUrl, testApiKey);
+            return "OK";
         } catch (LorikeetApiException e) {
             return e.getMessage();
         }
+    }
+
+    /**
+     * Tests the MCP connection and token against the configured base URL,
+     * returning parsed metadata from the {@code ping} response.
+     *
+     * @return map containing {@code company_id}, {@code token_prefix}, {@code scopes}, and {@code summary}
+     */
+    public Map<String, String> authenticateDetailed(String testApiKey) {
+        return authenticateDetailed(this.apiUrl, testApiKey);
+    }
+
+    /**
+     * Tests the MCP connection and token against an explicit base URL without
+     * overwriting persisted settings, returning parsed metadata from {@code ping}.
+     *
+     * @return map containing {@code company_id}, {@code token_prefix}, {@code scopes}, and {@code summary}
+     * @throws LorikeetApiException if authentication or transport fails
+     */
+    public Map<String, String> authenticateDetailed(String testApiUrl, String testApiKey) {
+        String text = callTool("ping", Map.of(), testApiUrl, testApiKey);
+        Map<String, String> parsed = parsePingResponse(text);
+        String scopes = parsed.getOrDefault("scopes", "");
+        this.savedScopes = scopes;
+        burpApi.persistence().preferences().setString(PREF_SCOPES, scopes);
+        return parsed;
+    }
+
+    static Map<String, String> parsePingResponse(String text) {
+        Map<String, Object> parsed = parseJsonObjectOrEmpty(text);
+        if (!Boolean.TRUE.equals(parsed.get("pong")) && !"true".equals(JsonCodec.asString(parsed.get("pong")))) {
+            throw new LorikeetApiException("Unexpected response from server");
+        }
+
+        String companyId = JsonCodec.asString(parsed.get("company_id"));
+        String tokenPrefix = JsonCodec.asString(parsed.get("token_prefix"));
+        String scopes = formatScopes(parsed.get("scopes"));
+
+        List<String> parts = new ArrayList<>();
+        if (!companyId.isBlank()) {
+            parts.add("company " + companyId);
+        }
+        if (!tokenPrefix.isBlank()) {
+            parts.add("token " + tokenPrefix);
+        }
+        if (!scopes.isBlank()) {
+            parts.add("scopes: " + scopes);
+        }
+        String summary = parts.isEmpty()
+                ? "Connected"
+                : "Connected (" + String.join(" | ", parts) + ")";
+
+        Map<String, String> result = new LinkedHashMap<>();
+        result.put("company_id", companyId);
+        result.put("token_prefix", tokenPrefix);
+        result.put("scopes", scopes);
+        result.put("summary", summary);
+        return result;
+    }
+
+    private static String formatScopes(Object scopesObj) {
+        if (scopesObj instanceof List<?> list) {
+            List<String> items = new ArrayList<>();
+            for (Object item : list) {
+                String s = JsonCodec.asString(item).trim();
+                if (!s.isEmpty()) {
+                    items.add(s);
+                }
+            }
+            return String.join(", ", items);
+        }
+        return JsonCodec.asString(scopesObj).trim();
     }
 
     /**
@@ -629,13 +750,67 @@ public class LorikeetAPI {
      * @param note      optional context for the tester
      */
     public Map<String, String> requestRetest(int findingId, String note) {
+        return requestRetest(String.valueOf(findingId), note);
+    }
+
+    /**
+     * Requests a retest of a finding believed to be fixed (retest.request).
+     * Accepts a hyphenated ref (e.g. {@code engagement-1851} -> {@code finding_id=1851, finding_type="lory"};
+     * {@code pentest-42} -> {@code finding_id=42, finding_type="pentest"}) or a plain integer id
+     * (defaulting to {@code finding_type="pentest"}).
+     *
+     * @param refOrId the finding ref or numeric id
+     * @param note    optional context for the tester
+     */
+    public Map<String, String> requestRetest(String refOrId, String note) {
+        RetestTarget target = parseRetestRef(refOrId);
         Map<String, Object> args = new LinkedHashMap<>();
-        args.put("finding_id", findingId);
+        args.put("finding_id", target.findingId());
+        args.put("finding_type", target.findingType());
         if (note != null && !note.isBlank()) {
             args.put("note", note);
         }
         String[] fields = {"already_open", "request_id", "status", "finding_id", "finding_title", "message"};
         return callToolForObject("retest.request", args, fields);
+    }
+
+    /**
+     * Parses a finding ref or numeric ID into a {@link RetestTarget} for {@code retest.request}.
+     *
+     * @param refOrId hyphenated ref (e.g. {@code engagement-1851}, {@code pentest-42}) or plain integer
+     * @return parsed {@link RetestTarget}
+     * @throws LorikeetApiException if the ref or ID is blank or malformed
+     */
+    public static RetestTarget parseRetestRef(String refOrId) {
+        if (refOrId == null || refOrId.isBlank()) {
+            throw new LorikeetApiException("Finding reference/ID must not be blank");
+        }
+        String trimmed = refOrId.trim();
+        if (isNumeric(trimmed)) {
+            try {
+                return new RetestTarget(Integer.parseInt(trimmed), "pentest");
+            } catch (NumberFormatException e) {
+                throw new LorikeetApiException("Invalid finding ID: " + refOrId);
+            }
+        }
+        int dashIdx = trimmed.indexOf('-');
+        if (dashIdx > 0 && dashIdx < trimmed.length() - 1) {
+            String prefix = trimmed.substring(0, dashIdx).trim().toLowerCase(Locale.ROOT);
+            String numPart = trimmed.substring(dashIdx + 1).trim();
+            if (isNumeric(numPart)) {
+                String findingType = switch (prefix) {
+                    case "engagement", "lory" -> "lory";
+                    case "pentest" -> "pentest";
+                    default -> prefix;
+                };
+                try {
+                    return new RetestTarget(Integer.parseInt(numPart), findingType);
+                } catch (NumberFormatException e) {
+                    throw new LorikeetApiException("Invalid finding ID in reference: " + refOrId);
+                }
+            }
+        }
+        throw new LorikeetApiException("Invalid finding reference/ID: " + refOrId);
     }
 
     // ---------------------------------------------------------------
@@ -897,6 +1072,12 @@ public class LorikeetAPI {
     }
 
     /**
+     * Parsed finding ID and type for {@code retest.request}.
+     */
+    public record RetestTarget(int findingId, String findingType) {
+    }
+
+    /**
      * Structured representation of a Lorikeet PTaaS finding.
      */
     public static final class Finding {
@@ -994,15 +1175,26 @@ public class LorikeetAPI {
                     JsonCodec.asString(map.get("affected_asset")),
                     firstNonBlank(JsonCodec.asString(map.get("target")), JsonCodec.asString(map.get("filename")))
             );
+            String description = firstNonBlank(
+                    JsonCodec.asString(map.get("description")),
+                    JsonCodec.asString(map.get("detail"))
+            );
+            String remediation = firstNonBlank(
+                    JsonCodec.asString(map.get("remediation")),
+                    firstNonBlank(
+                            JsonCodec.asString(map.get("recommendation")),
+                            firstNonBlank(JsonCodec.asString(map.get("fix")), JsonCodec.asString(map.get("fix_note")))
+                    )
+            );
             return new Finding(
                     id,
                     ref,
                     store,
                     JsonCodec.asString(map.get("project_id")),
                     JsonCodec.asString(map.get("title")),
-                    JsonCodec.asString(map.get("description")),
+                    description,
                     JsonCodec.asString(map.get("attack_scenario")),
-                    firstNonBlank(JsonCodec.asString(map.get("remediation")), JsonCodec.asString(map.get("recommendation"))),
+                    remediation,
                     JsonCodec.asString(map.get("notes")),
                     JsonCodec.asString(map.get("category")),
                     JsonCodec.asString(map.get("severity")),

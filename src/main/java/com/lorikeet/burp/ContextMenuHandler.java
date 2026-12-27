@@ -85,18 +85,20 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         });
         items.add(scopeItem);
 
-        // -- Report Finding to Lorikeet --
-        JMenuItem reportItem = new JMenuItem("Report Finding to Lorikeet");
-        reportItem.addActionListener(e -> {
-            HttpRequestResponse reqRes = selectedMessages.get(0);
-            if (reqRes.request() == null) {
-                JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
-                        "Report Finding to Lorikeet", JOptionPane.WARNING_MESSAGE);
-                return;
-            }
-            reportFinding(reqRes);
-        });
-        items.add(reportItem);
+        // -- Push to Talon (Consultant / Admin tokens with findings:write only) --
+        if (lorikeetApi.isConsultantMode()) {
+            JMenuItem reportItem = new JMenuItem("Push to Talon");
+            reportItem.addActionListener(e -> {
+                HttpRequestResponse reqRes = selectedMessages.get(0);
+                if (reqRes.request() == null) {
+                    JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
+                            "Push to Talon", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+                reportFinding(reqRes);
+            });
+            items.add(reportItem);
+        }
 
         // -- Scan with Lory AI --
         JMenuItem scanItem = new JMenuItem("Scan with Lory AI");
@@ -166,61 +168,80 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         HttpRequest request = reqRes.request();
         String url = request.url();
 
+        JTextField assetField = new JTextField(truncateUrl(url, 255), 30);
+        assetField.setToolTipText(truncateUrl(url, 255));
         JTextField titleField = new JTextField("", 30);
         JComboBox<String> severityBox = new JComboBox<>(new String[]{"Critical", "High", "Medium", "Low", "Info"});
         severityBox.setSelectedItem("Medium");
+        JTextField cweField = new JTextField("", 10);
+        JTextField engagementField = new JTextField(lorikeetApi.getSavedEngagementId(), 10);
         JTextArea descArea = new JTextArea(5, 30);
         descArea.setLineWrap(true);
         descArea.setWrapStyleWord(true);
-        JTextField cweField = new JTextField("", 10);
 
         JPanel form = new JPanel(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(4, 4, 4, 4);
         gbc.anchor = GridBagConstraints.NORTHWEST;
 
-        gbc.gridx = 0; gbc.gridy = 0;
-        form.add(new JLabel("Asset URL:"), gbc);
+        int row = 0;
+        gbc.gridx = 0; gbc.gridy = row;
+        form.add(new JLabel("Affected Asset:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1;
-        JLabel urlLabel = new JLabel(truncateUrl(url, 80));
-        urlLabel.setToolTipText(url);
-        form.add(urlLabel, gbc);
+        form.add(assetField, gbc);
+        row++;
 
-        gbc.gridx = 0; gbc.gridy = 1; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
+        gbc.gridx = 0; gbc.gridy = row; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
         form.add(new JLabel("Title:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1;
         form.add(titleField, gbc);
+        row++;
 
-        gbc.gridx = 0; gbc.gridy = 2; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
+        gbc.gridx = 0; gbc.gridy = row; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
         form.add(new JLabel("Severity:"), gbc);
         gbc.gridx = 1;
         form.add(severityBox, gbc);
+        row++;
 
-        gbc.gridx = 0; gbc.gridy = 3;
+        gbc.gridx = 0; gbc.gridy = row;
         form.add(new JLabel("CWE ID:"), gbc);
         gbc.gridx = 1;
         form.add(cweField, gbc);
+        row++;
 
-        gbc.gridx = 0; gbc.gridy = 4;
+        gbc.gridx = 0; gbc.gridy = row;
+        form.add(new JLabel("Engagement ID (optional):"), gbc);
+        gbc.gridx = 1;
+        form.add(engagementField, gbc);
+        row++;
+
+        gbc.gridx = 0; gbc.gridy = row;
         form.add(new JLabel("Description:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.BOTH; gbc.weighty = 1;
         form.add(new JScrollPane(descArea), gbc);
 
         int result = JOptionPane.showConfirmDialog(suiteFrame(), form,
-                "Report Finding to Lorikeet", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+                "Push to Talon", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) return;
 
-        if (titleField.getText().isBlank()) {
-            JOptionPane.showMessageDialog(suiteFrame(), "Title is required.", "Validation", JOptionPane.WARNING_MESSAGE);
+        String asset = assetField.getText().trim();
+        if (titleField.getText().isBlank() || asset.isEmpty()) {
+            JOptionPane.showMessageDialog(suiteFrame(), "Title and Affected Asset are required.", "Validation", JOptionPane.WARNING_MESSAGE);
             return;
         }
+
+        String engagementId = engagementField.getText().trim();
+        lorikeetApi.saveEngagementId(engagementId);
 
         Map<String, String> finding = new LinkedHashMap<>();
         finding.put("title", titleField.getText().trim());
         finding.put("severity", ((String) severityBox.getSelectedItem()).toLowerCase());
         finding.put("description", descArea.getText().trim());
-        finding.put("affected_asset", url);
+        finding.put("affected_asset", asset);
         finding.put("cwe_id", cweField.getText().trim());
+        if (!engagementId.isEmpty()) {
+            finding.put("engagement_id", engagementId);
+        }
 
         // Include the raw request as evidence
         String evidence = request.toString();
@@ -246,9 +267,8 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     String id = resp.getOrDefault("finding_id", "");
                     api.logging().logToOutput("Finding pushed: ID " + id);
                     JOptionPane.showMessageDialog(suiteFrame(),
-                            "Finding reported successfully (ID: " + id + "). It is held for human review before it reaches any client report.",
-                            "Lorikeet", JOptionPane.INFORMATION_MESSAGE);
-                    tab.getFindingsPanel().syncFindings();
+                            "Finding pushed to Talon successfully (ID: " + id + "). It is held for human review before it reaches any client report.",
+                            "Push to Talon", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
                     api.logging().logToError("Push finding error: " + message);

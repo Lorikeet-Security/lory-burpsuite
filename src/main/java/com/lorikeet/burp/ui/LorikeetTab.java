@@ -27,8 +27,26 @@ public class LorikeetTab {
      * @param lorikeetApi Lorikeet platform API client
      */
     public LorikeetTab(MontoyaApi api, LorikeetAPI lorikeetApi) {
-        this.settingsPanel = new SettingsPanel(api, lorikeetApi);
         this.findingsPanel = new FindingsPanel(api, lorikeetApi);
+        this.settingsPanel = new SettingsPanel(api, lorikeetApi, findingsPanel::refreshRoleUi);
+
+        if (lorikeetApi.isConfigured()) {
+            new SwingWorker<Void, Void>() {
+                @Override
+                protected Void doInBackground() {
+                    try {
+                        lorikeetApi.authenticateDetailed(lorikeetApi.getApiUrl(), lorikeetApi.getApiKey());
+                    } catch (Exception ignored) {
+                    }
+                    return null;
+                }
+
+                @Override
+                protected void done() {
+                    findingsPanel.refreshRoleUi();
+                }
+            }.execute();
+        }
 
         rootPanel = new JPanel(new BorderLayout());
         rootPanel.setBackground(new Color(0x2B, 0x2B, 0x2B));

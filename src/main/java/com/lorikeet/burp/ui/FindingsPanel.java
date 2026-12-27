@@ -40,18 +40,23 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Panel that displays findings synced from the Lorikeet platform, Lory AI
- * scans, and passive correlation detections.
+ * Panel that displays findings synced from the Lorikeet platform, Burp Suite
+ * issues, Lory AI scans, and passive correlation detections.
  *
- * <p>Features an engagement/scan toolbar (store selector, Pull Findings,
- * View Assets, Scan Proxy Traffic, Export SARIF/JSON), a filter bar with live
- * counts, a severity-coded findings table with a right-click popup menu, and
- * a detail pane with a bottom action bar.</p>
+ * <p>Features a two-row toolbar (Row 1: Pull Burp Issues, Push to Talon, Scan
+ * Proxy Traffic, Export SARIF/JSON; Row 2: Store selector, Pull Talon, View
+ * Assets, and live Search/Severity/Status filters), a multi-select
+ * severity-coded findings table with a right-click popup menu, and a detail
+ * pane with a bottom action bar.</p>
  */
 public class FindingsPanel {
 
     private static final String[] COLUMN_NAMES = {"ID", "Title", "Severity", "Status", "Affected Asset", "CWE"};
     private static final String[] STORE_OPTIONS = {"All Stores", "Lory Engagements", "Pentest"};
+    private static final String EMPTY_DETAIL_TEXT =
+            "Select a finding above to inspect its full description, evidence, and remediation.\n\n"
+                    + "Use \"Pull Burp Issues\" to import Burp Scanner issues, \"Pull Talon\" to sync remote findings, "
+                    + "or \"Scan Proxy Traffic\" to run Lory AI on recent traffic.";
     private static final int MAX_PROXY_SCAN_TARGETS = 10;
 
     private final JPanel panel;
@@ -60,11 +65,17 @@ public class FindingsPanel {
     private final JTable findingsTable;
     private final JTextArea detailArea;
     private final JLabel countLabel;
+    private final JLabel roleLabel;
     private final JComboBox<String> storeCombo;
     private final JButton pullBurpButton;
+    private final JButton pushTalonButton;
     private final JButton pullButton;
     private final JButton viewAssetsButton;
     private final JButton scanProxyButton;
+    private final JButton detailPushTalonButton;
+    private final JButton detailRetestButton;
+    private JMenuItem popupPushTalonItem;
+    private JMenuItem popupRetestItem;
     private final JTextField searchField;
     private final JComboBox<String> severityFilter;
     private final JComboBox<String> statusFilter;
@@ -94,7 +105,7 @@ public class FindingsPanel {
         panel = new JPanel(new BorderLayout(0, 4));
         panel.setBorder(new EmptyBorder(8, 8, 8, 8));
 
-        // -- Top container: engagement/scan toolbar + filter bar --
+        // -- Top container: Row 1 (Primary Actions) + Row 2 (Talon Sync & Filters) --
         JPanel topPanel = new JPanel(new GridLayout(2, 1, 0, 2));
         topPanel.setOpaque(false);
 
@@ -106,20 +117,10 @@ public class FindingsPanel {
         pullBurpButton.addActionListener(e -> pullBurpIssues());
         toolbar.add(pullBurpButton);
 
-        toolbar.add(new JLabel("Store:"));
-        storeCombo = new JComboBox<>(STORE_OPTIONS);
-        storeCombo.setToolTipText("Filter Talon findings by store");
-        toolbar.add(storeCombo);
-
-        pullButton = new JButton("Pull Talon");
-        pullButton.setToolTipText("Pull existing findings from Lorikeet Talon (findings.search)");
-        pullButton.addActionListener(e -> syncFindings());
-        toolbar.add(pullButton);
-
-        viewAssetsButton = new JButton("View Assets");
-        viewAssetsButton.setToolTipText("View scoped assets, finding counts, and scope verdicts");
-        viewAssetsButton.addActionListener(e -> viewAssets());
-        toolbar.add(viewAssetsButton);
+        pushTalonButton = new JButton("Push to Talon");
+        pushTalonButton.setToolTipText("Push one or more selected findings to a Lorikeet Talon engagement");
+        pushTalonButton.addActionListener(e -> pushSelectedToTalon());
+        toolbar.add(pushTalonButton);
 
         scanProxyButton = new JButton("Scan Proxy Traffic");
         scanProxyButton.setToolTipText("Scan up to 10 recent unique in-scope proxy history endpoints with Lory AI");
@@ -131,12 +132,27 @@ public class FindingsPanel {
         exportButton.addActionListener(e -> exportFindings());
         toolbar.add(exportButton);
 
-        // -- Second row: Filter bar --
+        // -- Row 2: Talon Sync & Filters --
         JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         filterBar.setOpaque(false);
 
+        filterBar.add(new JLabel("Store:"));
+        storeCombo = new JComboBox<>(STORE_OPTIONS);
+        storeCombo.setToolTipText("Filter Talon findings by store");
+        filterBar.add(storeCombo);
+
+        pullButton = new JButton("Pull Talon");
+        pullButton.setToolTipText("Pull existing findings from Lorikeet Talon (findings.search)");
+        pullButton.addActionListener(e -> syncFindings());
+        filterBar.add(pullButton);
+
+        viewAssetsButton = new JButton("View Assets");
+        viewAssetsButton.setToolTipText("View scoped assets, finding counts, and scope verdicts");
+        viewAssetsButton.addActionListener(e -> viewAssets());
+        filterBar.add(viewAssetsButton);
+
         filterBar.add(new JLabel("Search:"));
-        searchField = new JTextField(20);
+        searchField = new JTextField(16);
         searchField.getDocument().addDocumentListener(new DocumentListener() {
             @Override
             public void insertUpdate(DocumentEvent e) { applyFilters(); }
@@ -153,13 +169,21 @@ public class FindingsPanel {
         filterBar.add(severityFilter);
 
         filterBar.add(new JLabel("Status:"));
-        statusFilter = new JComboBox<>(new String[]{"All", "burp_issue", "open", "in_progress", "resolved", "pending_review", "passive", "ai_scan"});
+        statusFilter = new JComboBox<>(new String[]{
+                "All", "Open", "In Progress", "Resolved", "Risk Accepted",
+                "pending_review", "burp_issue", "ai_scan", "passive"
+        });
         statusFilter.addActionListener(e -> applyFilters());
         filterBar.add(statusFilter);
 
         countLabel = new JLabel("0 findings");
-        countLabel.setBorder(new EmptyBorder(0, 12, 0, 0));
+        countLabel.setBorder(new EmptyBorder(0, 8, 0, 0));
         filterBar.add(countLabel);
+
+        roleLabel = new JLabel("");
+        roleLabel.setBorder(new EmptyBorder(0, 12, 0, 0));
+        roleLabel.setForeground(new Color(0x9E, 0x9E, 0x9E));
+        filterBar.add(roleLabel);
 
         topPanel.add(toolbar);
         topPanel.add(filterBar);
@@ -174,7 +198,7 @@ public class FindingsPanel {
         };
 
         findingsTable = new JTable(tableModel);
-        findingsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        findingsTable.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         rowSorter = new TableRowSorter<>(tableModel);
         findingsTable.setRowSorter(rowSorter);
         findingsTable.getSelectionModel().addListSelectionListener(e -> {
@@ -211,7 +235,7 @@ public class FindingsPanel {
             private void selectRowAtPoint(MouseEvent e) {
                 if (e.isPopupTrigger()) {
                     int row = findingsTable.rowAtPoint(e.getPoint());
-                    if (row >= 0 && row < findingsTable.getRowCount()) {
+                    if (row >= 0 && row < findingsTable.getRowCount() && !findingsTable.isRowSelected(row)) {
                         findingsTable.setRowSelectionInterval(row, row);
                     }
                 }
@@ -221,7 +245,7 @@ public class FindingsPanel {
         JScrollPane tableScroll = new JScrollPane(findingsTable);
 
         // -- Detail pane + bottom action bar --
-        detailArea = new JTextArea();
+        detailArea = new JTextArea(EMPTY_DETAIL_TEXT);
         detailArea.setEditable(false);
         detailArea.setLineWrap(true);
         detailArea.setWrapStyleWord(true);
@@ -232,20 +256,20 @@ public class FindingsPanel {
         JPanel detailActionBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         detailActionBar.setOpaque(false);
 
-        JButton pushEngButton = new JButton("Push to Engagement");
-        pushEngButton.setToolTipText("Push the selected Burp/AI finding to the client engagement in Lorikeet");
-        pushEngButton.addActionListener(e -> pushSelectedToEngagement());
-        detailActionBar.add(pushEngButton);
+        detailPushTalonButton = new JButton("Push to Talon");
+        detailPushTalonButton.setToolTipText("Push the selected finding(s) to a Lorikeet Talon engagement");
+        detailPushTalonButton.addActionListener(e -> pushSelectedToTalon());
+        detailActionBar.add(detailPushTalonButton);
 
         JButton repeaterButton = new JButton("Send to Repeater");
         repeaterButton.setToolTipText("Open the affected asset URL in Burp Repeater");
         repeaterButton.addActionListener(e -> sendToRepeater());
         detailActionBar.add(repeaterButton);
 
-        JButton retestButton = new JButton("Request Retest");
-        retestButton.setToolTipText("Request a retest for the selected Lorikeet finding (retest.request)");
-        retestButton.addActionListener(e -> requestRetestForSelected());
-        detailActionBar.add(retestButton);
+        detailRetestButton = new JButton("Request Retest");
+        detailRetestButton.setToolTipText("Request a retest for the selected Lorikeet finding (retest.request)");
+        detailRetestButton.addActionListener(e -> requestRetestForSelected());
+        detailActionBar.add(detailRetestButton);
 
         JButton siteMapButton = new JButton("Import to SiteMap");
         siteMapButton.setToolTipText("Import the selected finding into Burp SiteMap as an AuditIssue");
@@ -259,6 +283,40 @@ public class FindingsPanel {
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, tableScroll, detailPane);
         splitPane.setResizeWeight(0.65);
         panel.add(splitPane, BorderLayout.CENTER);
+
+        refreshRoleUi();
+    }
+
+    /**
+     * Updates visible actions based on the connected token's MCP scopes
+     * (Consultant / Admin mode vs. Client Read-Only mode).
+     */
+    public void refreshRoleUi() {
+        boolean consultant = lorikeetApi.isConsultantMode();
+        boolean canRetest = lorikeetApi.canRequestRetest();
+
+        pushTalonButton.setVisible(consultant);
+        detailPushTalonButton.setVisible(consultant);
+        if (popupPushTalonItem != null) {
+            popupPushTalonItem.setVisible(consultant);
+        }
+
+        detailRetestButton.setVisible(canRetest);
+        if (popupRetestItem != null) {
+            popupRetestItem.setVisible(canRetest);
+        }
+
+        if (!lorikeetApi.isConfigured()) {
+            roleLabel.setText("Not connected");
+        } else if (consultant) {
+            roleLabel.setText("Consultant Mode (Write)");
+        } else if (canRetest) {
+            roleLabel.setText("Client Mode (Retest Enabled)");
+        } else {
+            roleLabel.setText("Client Mode (Read-Only)");
+        }
+        panel.revalidate();
+        panel.repaint();
     }
 
     /** Returns the root component. */
@@ -299,7 +357,7 @@ public class FindingsPanel {
             row.put("severity", issue.severity() != null ? issue.severity().name().toLowerCase(Locale.ROOT) : "info");
             row.put("status", "burp_issue");
             row.put("affected_asset", asset);
-            row.put("cwe", "");
+            row.put("cwe_id", "");
             row.put("description", stripHtmlTags(issue.detail()));
             row.put("remediation", stripHtmlTags(issue.remediation()));
 
@@ -351,7 +409,27 @@ public class FindingsPanel {
             protected void done() {
                 try {
                     List<Map<String, String>> remote = get();
-                    findings = new ArrayList<>(remote);
+                    List<Map<String, String>> merged = new ArrayList<>(remote);
+                    Set<String> seenIds = new HashSet<>();
+                    Set<String> seenTitleAssets = new HashSet<>();
+                    for (Map<String, String> f : remote) {
+                        String id = f.getOrDefault("id", "");
+                        if (!id.isBlank()) {
+                            seenIds.add(id);
+                        }
+                        seenTitleAssets.add(titleAssetKey(f));
+                    }
+                    for (Map<String, String> existing : findings) {
+                        String id = existing.getOrDefault("id", "");
+                        if (isLocalFindingId(id)) {
+                            String key = titleAssetKey(existing);
+                            if (!seenIds.contains(id) && seenTitleAssets.add(key)) {
+                                seenIds.add(id);
+                                merged.add(existing);
+                            }
+                        }
+                    }
+                    findings = merged;
                     refreshTable();
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
@@ -377,23 +455,62 @@ public class FindingsPanel {
     }
 
     /**
-     * Appends one or more findings to the table (safe to call from any thread).
+     * Appends one or more findings to the table (safe to call from any thread),
+     * deduplicating by {@code id} or {@code title|affected_asset} and re-applying
+     * active filters and sorting.
      */
     public void addFindings(List<Map<String, String>> newFindings) {
         if (newFindings == null || newFindings.isEmpty()) {
             return;
         }
         SwingUtilities.invokeLater(() -> {
-            List<Map<String, String>> updated = new ArrayList<>(findings);
-            for (Map<String, String> f : newFindings) {
-                if (f != null) {
-                    updated.add(f);
-                    tableModel.addRow(rowForFinding(f));
+            Set<String> existingIds = new HashSet<>();
+            Set<String> existingTitleAssets = new HashSet<>();
+            for (Map<String, String> existing : findings) {
+                String id = existing.getOrDefault("id", "");
+                if (!id.isBlank()) {
+                    existingIds.add(id);
                 }
+                existingTitleAssets.add(titleAssetKey(existing));
             }
-            findings = updated;
-            updateCountLabel();
+
+            List<Map<String, String>> updated = new ArrayList<>(findings);
+            boolean addedAny = false;
+            for (Map<String, String> f : newFindings) {
+                if (f == null) {
+                    continue;
+                }
+                String id = f.getOrDefault("id", "");
+                String titleAsset = titleAssetKey(f);
+                if ((!id.isBlank() && existingIds.contains(id)) || existingTitleAssets.contains(titleAsset)) {
+                    continue;
+                }
+                if (!id.isBlank()) {
+                    existingIds.add(id);
+                }
+                existingTitleAssets.add(titleAsset);
+                updated.add(f);
+                tableModel.addRow(rowForFinding(f));
+                addedAny = true;
+            }
+            if (addedAny) {
+                findings = updated;
+                applyFilters();
+                rowSorter.sort();
+            } else {
+                updateCountLabel();
+            }
         });
+    }
+
+    private static boolean isLocalFindingId(String id) {
+        return id != null && (id.startsWith("BURP-") || id.startsWith("LORY-AI-") || id.startsWith("P-"));
+    }
+
+    private static String titleAssetKey(Map<String, String> f) {
+        return f.getOrDefault("title", "").trim().toLowerCase(Locale.ROOT)
+                + "|"
+                + f.getOrDefault("affected_asset", "").trim().toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -605,17 +722,17 @@ public class FindingsPanel {
     private JPopupMenu createRowActionPopupMenu() {
         JPopupMenu popup = new JPopupMenu();
 
-        JMenuItem pushItem = new JMenuItem("Push to Engagement");
-        pushItem.addActionListener(e -> pushSelectedToEngagement());
-        popup.add(pushItem);
+        popupPushTalonItem = new JMenuItem("Push to Talon");
+        popupPushTalonItem.addActionListener(e -> pushSelectedToTalon());
+        popup.add(popupPushTalonItem);
 
         JMenuItem repeaterItem = new JMenuItem("Send to Repeater");
         repeaterItem.addActionListener(e -> sendToRepeater());
         popup.add(repeaterItem);
 
-        JMenuItem retestItem = new JMenuItem("Request Retest");
-        retestItem.addActionListener(e -> requestRetestForSelected());
-        popup.add(retestItem);
+        popupRetestItem = new JMenuItem("Request Retest");
+        popupRetestItem.addActionListener(e -> requestRetestForSelected());
+        popup.add(popupRetestItem);
 
         JMenuItem siteMapItem = new JMenuItem("Import to SiteMap");
         siteMapItem.addActionListener(e -> importSelectedToSiteMap());
@@ -659,7 +776,9 @@ public class FindingsPanel {
                 }
                 if (status != null && !"All".equalsIgnoreCase(status)) {
                     String rowStatus = entry.getStringValue(3);
-                    if (!status.equalsIgnoreCase(rowStatus)) {
+                    String normFilter = status.trim().replace(' ', '_');
+                    String normRow = rowStatus != null ? rowStatus.trim().replace(' ', '_') : "";
+                    if (!normFilter.equalsIgnoreCase(normRow)) {
                         return false;
                     }
                 }
@@ -699,7 +818,8 @@ public class FindingsPanel {
     private void showSelectedDetail() {
         int viewRow = findingsTable.getSelectedRow();
         if (viewRow < 0) {
-            detailArea.setText("");
+            detailArea.setText(EMPTY_DETAIL_TEXT);
+            detailArea.setCaretPosition(0);
             return;
         }
         int modelRow = findingsTable.convertRowIndexToModel(viewRow);
@@ -763,10 +883,22 @@ public class FindingsPanel {
         sb.append("DISCOVERED:     ").append(f.getOrDefault("discovered_at", "")).append("\n");
         String resolvedAt = f.getOrDefault("resolved_at", "");
         sb.append("RESOLVED:       ").append(resolvedAt.isBlank() ? "Not resolved" : resolvedAt).append("\n");
-        sb.append("\n--- Description ---\n").append(f.getOrDefault("description", "")).append("\n");
-        sb.append("\n--- Attack Scenario ---\n").append(f.getOrDefault("attack_scenario", "")).append("\n");
-        sb.append("\n--- Evidence ---\n").append(f.getOrDefault("evidence", "")).append("\n");
-        sb.append("\n--- Remediation ---\n").append(f.getOrDefault("remediation", "")).append("\n");
+        String description = f.getOrDefault("description", "");
+        if (!description.isBlank()) {
+            sb.append("\n--- Description ---\n").append(description).append("\n");
+        }
+        String attackScenario = f.getOrDefault("attack_scenario", "");
+        if (!attackScenario.isBlank()) {
+            sb.append("\n--- Attack Scenario ---\n").append(attackScenario).append("\n");
+        }
+        String evidence = f.getOrDefault("evidence", "");
+        if (!evidence.isBlank()) {
+            sb.append("\n--- Evidence ---\n").append(evidence).append("\n");
+        }
+        String remediation = f.getOrDefault("remediation", "");
+        if (!remediation.isBlank()) {
+            sb.append("\n--- Remediation ---\n").append(remediation).append("\n");
+        }
         String notes = f.getOrDefault("notes", "");
         if (!notes.isBlank()) {
             sb.append("\n--- Notes ---\n").append(notes).append("\n");
@@ -806,21 +938,29 @@ public class FindingsPanel {
     }
 
     /**
-     * Pushes the selected Burp/AI finding to the client engagement via {@code findings.create}.
+     * Pushes one or more selected findings to a Lorikeet Talon engagement via {@code findings.create}.
      */
-    private void pushSelectedToEngagement() {
-        Map<String, String> selected = getSelectedFinding();
-        if (selected == null) {
+    private void pushSelectedToTalon() {
+        List<Map<String, String>> selectedList = getSelectedFindings();
+        if (selectedList.isEmpty()) {
             return;
         }
 
+        if (selectedList.size() == 1) {
+            pushSingleToTalon(selectedList.get(0));
+        } else {
+            pushBulkToTalon(selectedList);
+        }
+    }
+
+    private void pushSingleToTalon(Map<String, String> selected) {
+        JTextField engField = new JTextField(lorikeetApi.getSavedEngagementId(), 14);
         JTextField titleField = new JTextField(selected.getOrDefault("title", ""), 32);
         JComboBox<String> sevCombo = new JComboBox<>(new String[]{"critical", "high", "medium", "low", "info"});
         String existingSev = selected.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
         sevCombo.setSelectedItem(existingSev);
         JTextField assetField = new JTextField(selected.getOrDefault("affected_asset", ""), 32);
-        JTextField cweField = new JTextField(selected.getOrDefault("cwe", ""), 14);
-        JTextField engField = new JTextField("", 14);
+        JTextField cweField = new JTextField(selected.getOrDefault("cwe_id", ""), 14);
         JTextArea descArea = new JTextArea(selected.getOrDefault("description", ""), 4, 32);
         descArea.setLineWrap(true);
         descArea.setWrapStyleWord(true);
@@ -832,6 +972,8 @@ public class FindingsPanel {
         g.fill = GridBagConstraints.HORIZONTAL;
 
         int r = 0;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Engagement ID (optional):"), g);
+        g.gridx = 1; form.add(engField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Title:"), g);
         g.gridx = 1; form.add(titleField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Severity:"), g);
@@ -840,12 +982,10 @@ public class FindingsPanel {
         g.gridx = 1; form.add(assetField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("CWE ID (optional):"), g);
         g.gridx = 1; form.add(cweField, g); r++;
-        g.gridx = 0; g.gridy = r; form.add(new JLabel("Engagement ID (optional):"), g);
-        g.gridx = 1; form.add(engField, g); r++;
         g.gridx = 0; g.gridy = r; g.anchor = GridBagConstraints.NORTHWEST; form.add(new JLabel("Description:"), g);
         g.gridx = 1; form.add(new JScrollPane(descArea), g);
 
-        int confirm = JOptionPane.showConfirmDialog(panel, form, "Push Finding to Client Engagement",
+        int confirm = JOptionPane.showConfirmDialog(panel, form, "Push Finding to Talon",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (confirm != JOptionPane.OK_OPTION) {
             return;
@@ -855,9 +995,12 @@ public class FindingsPanel {
         String asset = assetField.getText().trim();
         if (title.isEmpty() || asset.isEmpty()) {
             JOptionPane.showMessageDialog(panel, "Title and Affected Asset are required.",
-                    "Push to Engagement", JOptionPane.WARNING_MESSAGE);
+                    "Push to Talon", JOptionPane.WARNING_MESSAGE);
             return;
         }
+
+        String engId = engField.getText().trim();
+        lorikeetApi.saveEngagementId(engId);
 
         Map<String, String> payload = new LinkedHashMap<>();
         payload.put("title", title);
@@ -871,8 +1014,8 @@ public class FindingsPanel {
         if (!cweField.getText().trim().isEmpty()) {
             payload.put("cwe_id", cweField.getText().trim());
         }
-        if (!engField.getText().trim().isEmpty()) {
-            payload.put("engagement_id", engField.getText().trim());
+        if (!engId.isEmpty()) {
+            payload.put("engagement_id", engId);
         }
 
         new SwingWorker<Map<String, String>, Void>() {
@@ -891,15 +1034,117 @@ public class FindingsPanel {
                     String summary = id.isBlank()
                             ? "Finding submitted (" + state + "). " + msg
                             : "Finding #" + id + " created (" + state + ").";
-                    JOptionPane.showMessageDialog(panel, summary.trim(), "Push to Engagement", JOptionPane.INFORMATION_MESSAGE);
+                    JOptionPane.showMessageDialog(panel, summary.trim(), "Push to Talon", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     String err = rootCauseMessage(ex);
-                    api.logging().logToError("Push to engagement failed: " + err);
+                    api.logging().logToError("Push to Talon failed: " + err);
                     JOptionPane.showMessageDialog(panel, "Failed to push finding: " + err,
-                            "Push to Engagement Error", JOptionPane.ERROR_MESSAGE);
+                            "Push to Talon Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();
+    }
+
+    private void pushBulkToTalon(List<Map<String, String>> selectedList) {
+        JTextField engField = new JTextField(lorikeetApi.getSavedEngagementId(), 14);
+        JPanel form = new JPanel(new GridBagLayout());
+        GridBagConstraints g = new GridBagConstraints();
+        g.insets = new Insets(4, 4, 4, 4);
+        g.anchor = GridBagConstraints.WEST;
+        g.fill = GridBagConstraints.HORIZONTAL;
+
+        g.gridx = 0; g.gridy = 0; g.gridwidth = 2;
+        form.add(new JLabel("Push " + selectedList.size() + " selected findings to Talon."), g);
+        g.gridy = 1; g.gridwidth = 1;
+        form.add(new JLabel("Engagement ID (optional):"), g);
+        g.gridx = 1;
+        form.add(engField, g);
+
+        int confirm = JOptionPane.showConfirmDialog(panel, form,
+                "Push " + selectedList.size() + " Findings to Talon",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (confirm != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String engId = engField.getText().trim();
+        lorikeetApi.saveEngagementId(engId);
+
+        pushTalonButton.setEnabled(false);
+        countLabel.setText("Pushing " + selectedList.size() + "...");
+
+        new SwingWorker<PushSummary, Void>() {
+            @Override
+            protected PushSummary doInBackground() {
+                int created = 0;
+                int duplicates = 0;
+                int errors = 0;
+                for (Map<String, String> item : selectedList) {
+                    String title = item.getOrDefault("title", "").trim();
+                    String asset = item.getOrDefault("affected_asset", "").trim();
+                    if (title.isEmpty() || asset.isEmpty()) {
+                        errors++;
+                        continue;
+                    }
+                    Map<String, String> payload = new LinkedHashMap<>();
+                    payload.put("title", title);
+                    String sev = item.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
+                    payload.put("severity", sev.isBlank() ? "medium" : sev);
+                    payload.put("affected_asset", asset);
+                    String desc = item.getOrDefault("description", "").trim();
+                    payload.put("description", desc.isEmpty() ? title : desc);
+                    payload.put("evidence", item.getOrDefault("evidence", "Observed in Burp Suite: " + asset));
+                    if (!item.getOrDefault("remediation", "").isBlank()) {
+                        payload.put("remediation", item.get("remediation"));
+                    }
+                    if (!item.getOrDefault("cwe_id", "").isBlank()) {
+                        payload.put("cwe_id", item.get("cwe_id"));
+                    }
+                    if (!engId.isEmpty()) {
+                        payload.put("engagement_id", engId);
+                    }
+                    try {
+                        Map<String, String> res = lorikeetApi.pushFinding(payload);
+                        String createdFlag = res.getOrDefault("created", "");
+                        String state = res.getOrDefault("review_state", "");
+                        String msg = res.getOrDefault("message", "").toLowerCase(Locale.ROOT);
+                        if ("false".equalsIgnoreCase(createdFlag)
+                                || "duplicate".equalsIgnoreCase(state)
+                                || msg.contains("duplicate")) {
+                            duplicates++;
+                        } else {
+                            created++;
+                        }
+                    } catch (Exception ex) {
+                        errors++;
+                        api.logging().logToError("Bulk push failed for \"" + title + "\": " + ex.getMessage());
+                    }
+                }
+                return new PushSummary(created, duplicates, errors);
+            }
+
+            @Override
+            protected void done() {
+                pushTalonButton.setEnabled(true);
+                updateCountLabel();
+                try {
+                    PushSummary summary = get();
+                    JOptionPane.showMessageDialog(panel,
+                            "Push to Talon complete:\nCreated: " + summary.created()
+                                    + "\nDuplicates: " + summary.duplicates()
+                                    + "\nErrors: " + summary.errors(),
+                            "Push to Talon", JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception ex) {
+                    String err = rootCauseMessage(ex);
+                    api.logging().logToError("Bulk push to Talon failed: " + err);
+                    JOptionPane.showMessageDialog(panel, "Failed to push findings: " + err,
+                            "Push to Talon Error", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
+    private record PushSummary(int created, int duplicates, int errors) {
     }
 
     /**
@@ -911,12 +1156,9 @@ public class FindingsPanel {
             return;
         }
 
-        String idStr = selected.getOrDefault("id", "");
-        int findingId;
-        try {
-            String numericPart = idStr.contains(":") ? idStr.substring(idStr.indexOf(':') + 1) : idStr;
-            findingId = Integer.parseInt(numericPart);
-        } catch (NumberFormatException e) {
+        String ref = selected.getOrDefault("ref", "");
+        String idStr = !ref.isBlank() ? ref : selected.getOrDefault("id", "");
+        if (idStr.isBlank() || isLocalFindingId(idStr)) {
             JOptionPane.showMessageDialog(panel,
                     "Retest requests are only supported for synced Lorikeet findings.",
                     "Request Retest", JOptionPane.WARNING_MESSAGE);
@@ -924,7 +1166,7 @@ public class FindingsPanel {
         }
 
         String note = JOptionPane.showInputDialog(panel,
-                "Optional note for the pentester (Finding #" + findingId + "):",
+                "Optional note for the pentester (Finding " + idStr + "):",
                 "Request Retest", JOptionPane.QUESTION_MESSAGE);
         if (note == null) {
             return; // user cancelled
@@ -933,7 +1175,7 @@ public class FindingsPanel {
         new SwingWorker<Map<String, String>, Void>() {
             @Override
             protected Map<String, String> doInBackground() {
-                return lorikeetApi.requestRetest(findingId, note.trim());
+                return lorikeetApi.requestRetest(idStr, note.trim());
             }
 
             @Override
@@ -956,25 +1198,39 @@ public class FindingsPanel {
     }
 
     /**
-     * Imports the selected finding into Burp's SiteMap as an {@link AuditIssue}.
+     * Imports one or more selected findings into Burp's SiteMap as {@link AuditIssue} entries.
      */
     private void importSelectedToSiteMap() {
-        Map<String, String> selected = getSelectedFinding();
-        if (selected == null) {
+        List<Map<String, String>> selectedList = getSelectedFindings();
+        if (selectedList.isEmpty()) {
             return;
         }
 
-        String title = selected.getOrDefault("title", "Lorikeet Finding");
-        String asset = selected.getOrDefault("affected_asset", "");
-        if (asset.isBlank()) {
+        int imported = 0;
+        int skipped = 0;
+        String lastTitle = "Lorikeet Finding";
+        for (Map<String, String> selected : selectedList) {
+            String asset = selected.getOrDefault("affected_asset", "");
+            if (asset.isBlank()) {
+                skipped++;
+                continue;
+            }
+            lastTitle = selected.getOrDefault("title", "Lorikeet Finding");
+            api.siteMap().add(toAuditIssue(selected));
+            imported++;
+        }
+
+        if (selectedList.size() == 1 && skipped == 1) {
             JOptionPane.showMessageDialog(panel, "This finding has no affected asset URL to attach to SiteMap.",
                     "Import to SiteMap", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
-        api.siteMap().add(toAuditIssue(selected));
-        JOptionPane.showMessageDialog(panel, "Imported \"" + title + "\" to Burp SiteMap.",
-                "Import to SiteMap", JOptionPane.INFORMATION_MESSAGE);
+        String msg = selectedList.size() == 1
+                ? "Imported \"" + lastTitle + "\" to Burp SiteMap."
+                : "Imported " + imported + " finding(s) to Burp SiteMap."
+                        + (skipped > 0 ? "\nSkipped " + skipped + " finding(s) without an affected asset URL." : "");
+        JOptionPane.showMessageDialog(panel, msg, "Import to SiteMap", JOptionPane.INFORMATION_MESSAGE);
     }
 
     /**
@@ -1022,6 +1278,23 @@ public class FindingsPanel {
             JOptionPane.showMessageDialog(panel, "Failed to write export file: " + ex.getMessage(),
                     "Export Error", JOptionPane.ERROR_MESSAGE);
         }
+    }
+
+    private List<Map<String, String>> getSelectedFindings() {
+        int[] viewRows = findingsTable.getSelectedRows();
+        if (viewRows == null || viewRows.length == 0) {
+            JOptionPane.showMessageDialog(panel, "Select one or more findings first.",
+                    "No Selection", JOptionPane.WARNING_MESSAGE);
+            return Collections.emptyList();
+        }
+        List<Map<String, String>> selected = new ArrayList<>(viewRows.length);
+        for (int viewRow : viewRows) {
+            int modelRow = findingsTable.convertRowIndexToModel(viewRow);
+            if (modelRow >= 0 && modelRow < findings.size()) {
+                selected.add(findings.get(modelRow));
+            }
+        }
+        return selected;
     }
 
     private Map<String, String> getSelectedFinding() {

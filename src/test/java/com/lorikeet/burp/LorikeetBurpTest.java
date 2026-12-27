@@ -215,4 +215,60 @@ class LorikeetBurpTest {
         assertTrue(formatted.contains("=== REQUEST ==="));
         assertTrue(formatted.endsWith("... (truncated to 48 KB)"));
     }
+
+    @Test
+    void findingFromMapFallsBackToDetailAndFixFields() {
+        Map<String, Object> loryRow = new LinkedHashMap<>();
+        loryRow.put("title", "Hardcoded Secret");
+        loryRow.put("detail", "API key embedded in source.");
+        loryRow.put("fix", "Move secret to environment variable.");
+
+        LorikeetAPI.Finding fromFix = LorikeetAPI.Finding.fromMap(loryRow);
+        assertEquals("API key embedded in source.", fromFix.getDescription());
+        assertEquals("Move secret to environment variable.", fromFix.getRemediation());
+
+        Map<String, Object> fixNoteRow = new LinkedHashMap<>();
+        fixNoteRow.put("title", "XSS");
+        fixNoteRow.put("description", "Explicit description");
+        fixNoteRow.put("detail", "Ignored detail");
+        fixNoteRow.put("fix_note", "Encode output.");
+
+        LorikeetAPI.Finding fromFixNote = LorikeetAPI.Finding.fromMap(fixNoteRow);
+        assertEquals("Explicit description", fromFixNote.getDescription());
+        assertEquals("Encode output.", fromFixNote.getRemediation());
+    }
+
+    @Test
+    void parseRetestRefHandlesHyphenatedRefsAndPlainIds() {
+        LorikeetAPI.RetestTarget engagement = LorikeetAPI.parseRetestRef("engagement-1851");
+        assertEquals(1851, engagement.findingId());
+        assertEquals("lory", engagement.findingType());
+
+        LorikeetAPI.RetestTarget lory = LorikeetAPI.parseRetestRef("lory-99");
+        assertEquals(99, lory.findingId());
+        assertEquals("lory", lory.findingType());
+
+        LorikeetAPI.RetestTarget pentest = LorikeetAPI.parseRetestRef("pentest-42");
+        assertEquals(42, pentest.findingId());
+        assertEquals("pentest", pentest.findingType());
+
+        LorikeetAPI.RetestTarget plain = LorikeetAPI.parseRetestRef("77");
+        assertEquals(77, plain.findingId());
+        assertEquals("pentest", plain.findingType());
+
+        assertThrows(LorikeetAPI.LorikeetApiException.class, () -> LorikeetAPI.parseRetestRef(""));
+        assertThrows(LorikeetAPI.LorikeetApiException.class, () -> LorikeetAPI.parseRetestRef("engagement-abc"));
+    }
+
+    @Test
+    void parsePingResponseExtractsCompanyTokenAndScopes() {
+        String pingJson = "{\"pong\":true,\"company_id\":12,\"token_prefix\":\"lkmcp_ab\",\"scopes\":[\"findings:read\",\"kb:read\"]}";
+        Map<String, String> parsed = LorikeetAPI.parsePingResponse(pingJson);
+        assertEquals("12", parsed.get("company_id"));
+        assertEquals("lkmcp_ab", parsed.get("token_prefix"));
+        assertEquals("findings:read, kb:read", parsed.get("scopes"));
+        assertTrue(parsed.get("summary").contains("company 12"));
+        assertTrue(parsed.get("summary").contains("lkmcp_ab"));
+        assertTrue(parsed.get("summary").contains("findings:read, kb:read"));
+    }
 }

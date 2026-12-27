@@ -8,14 +8,12 @@ import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.handler.ResponseReceivedAction;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
-import burp.api.montoya.scanner.audit.issues.AuditIssue;
 import burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;
 import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
 
 import com.lorikeet.burp.ui.FindingsPanel;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -29,7 +27,8 @@ import java.util.regex.Pattern;
  * for high-signal security issues without sending any extra requests.
  *
  * <p>Detected issues are deduplicated per {@code host + path + type} and
- * reported to Burp's SiteMap ({@link AuditIssue}) and the {@link FindingsPanel}.</p>
+ * surfaced in the {@link FindingsPanel}. Native Burp {@code AuditIssue}
+ * entries are registered separately by {@link LorikeetScanCheck}.</p>
  */
 public class PassiveCorrelationHandler implements HttpHandler {
 
@@ -181,20 +180,6 @@ public class PassiveCorrelationHandler implements HttpHandler {
         if (!reportedKeys.add(dedupKey)) {
             return;
         }
-
-        AuditIssue issue = AuditIssue.auditIssue(
-                title,
-                "<p>" + escapeHtml(detail) + "</p>",
-                "<p>" + escapeHtml(remediation) + "</p>",
-                url,
-                severity,
-                confidence,
-                null,
-                null,
-                severity,
-                List.of(reqRes)
-        );
-        api.siteMap().add(issue);
 
         if (findingsPanel != null) {
             Map<String, String> row = new LinkedHashMap<>();

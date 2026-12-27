@@ -7,6 +7,7 @@ import com.lorikeet.burp.LorikeetAPI;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.util.Map;
 
 /**
  * Settings panel for configuring the Lorikeet API connection.
@@ -22,6 +23,7 @@ public class SettingsPanel {
     private final JLabel statusLabel;
     private final MontoyaApi api;
     private final LorikeetAPI lorikeetApi;
+    private final Runnable onCapabilitiesChanged;
 
     /**
      * Builds the settings UI.
@@ -30,8 +32,16 @@ public class SettingsPanel {
      * @param lorikeetApi Lorikeet API client
      */
     public SettingsPanel(MontoyaApi api, LorikeetAPI lorikeetApi) {
+        this(api, lorikeetApi, null);
+    }
+
+    /**
+     * Builds the settings UI with a callback invoked when connection/token scopes update.
+     */
+    public SettingsPanel(MontoyaApi api, LorikeetAPI lorikeetApi, Runnable onCapabilitiesChanged) {
         this.api = api;
         this.lorikeetApi = lorikeetApi;
+        this.onCapabilitiesChanged = onCapabilitiesChanged;
 
         panel = new JPanel(new GridBagLayout());
         panel.setBorder(new EmptyBorder(20, 20, 20, 20));
@@ -142,27 +152,29 @@ public class SettingsPanel {
         String url = urlField.getText().trim();
         String key = new String(keyField.getPassword()).trim();
 
-        new SwingWorker<String, Void>() {
+        new SwingWorker<Map<String, String>, Void>() {
             @Override
-            protected String doInBackground() {
-                return lorikeetApi.authenticate(url, key);
+            protected Map<String, String> doInBackground() {
+                return lorikeetApi.authenticateDetailed(url, key);
             }
 
             @Override
             protected void done() {
                 try {
-                    String result = get();
-                    if ("OK".equals(result)) {
-                        lorikeetApi.saveSettings(url, key);
-                        statusLabel.setForeground(new Color(0x4C, 0xAF, 0x50));
-                        statusLabel.setText("Connection successful -- authenticated.");
-                    } else {
-                        statusLabel.setForeground(new Color(0xF4, 0x43, 0x36));
-                        statusLabel.setText("Connection failed: " + result);
+                    Map<String, String> result = get();
+                    lorikeetApi.saveSettings(url, key);
+                    statusLabel.setForeground(new Color(0x4C, 0xAF, 0x50));
+                    String summary = result.getOrDefault("summary", "");
+                    statusLabel.setText(summary.isBlank()
+                            ? "Connection successful -- authenticated."
+                            : summary);
+                    if (onCapabilitiesChanged != null) {
+                        onCapabilitiesChanged.run();
                     }
                 } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
                     statusLabel.setForeground(new Color(0xF4, 0x43, 0x36));
-                    statusLabel.setText("Error: " + ex.getMessage());
+                    statusLabel.setText("Connection failed: " + cause.getMessage());
                 }
             }
         }.execute();
