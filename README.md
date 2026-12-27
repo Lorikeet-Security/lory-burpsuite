@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lorikeet-Security/lory-burpsuite/releases"><img src="https://img.shields.io/badge/Release-v1.1.0-ba5663?style=for-the-badge" alt="Release v1.1.0"></a>
+  <a href="https://github.com/Lorikeet-Security/lory-burpsuite/releases"><img src="https://img.shields.io/badge/Release-v1.2.0-ba5663?style=for-the-badge" alt="Release v1.2.0"></a>
   <img src="https://img.shields.io/badge/Java-17+-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 17+">
   <img src="https://img.shields.io/badge/Burp_Montoya-2025.2-FF6633?style=for-the-badge" alt="Montoya 2025.2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-20c997?style=for-the-badge" alt="MIT License"></a>
@@ -24,10 +24,10 @@
 
 ### 1. Install the Extension
 
-Download `lorikeet-burp-extension-1.1.0.jar` from [Releases](https://github.com/Lorikeet-Security/lory-burpsuite/releases) (or build from source below), then in Burp Suite:
+Download `lorikeet-burp-extension-1.2.0.jar` from [Releases](https://github.com/Lorikeet-Security/lory-burpsuite/releases) (or build from source below), then in Burp Suite:
 
 1. Open **Extensions > Installed > Add**.
-2. Set Extension type to **Java** and select `lorikeet-burp-extension-1.1.0.jar`.
+2. Set Extension type to **Java** and select `lorikeet-burp-extension-1.2.0.jar`.
 3. Open the new **Lorikeet Security** tab.
 
 ### 2. Connect Your Account
@@ -78,10 +78,10 @@ Right-click any HTTP request in **Proxy**, **Repeater**, **Target**, or **Intrud
 ### Build & Test
 ```bash
 # Maven
-mvn clean verify          # runs JUnit 5 tests + packages target/lorikeet-burp-extension-1.1.0.jar
+mvn clean verify          # runs JUnit 5 tests + packages target/lorikeet-burp-extension-1.2.0.jar
 
 # Gradle
-gradle clean check build  # runs JUnit 5 tests + packages build/libs/lorikeet-burp-extension-1.1.0.jar
+gradle clean check build  # runs JUnit 5 tests + packages build/libs/lorikeet-burp-extension-1.2.0.jar
 ```
 
 ### Project Structure
