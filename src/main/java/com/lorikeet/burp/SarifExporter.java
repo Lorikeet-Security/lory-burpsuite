@@ -29,6 +29,28 @@ public final class SarifExporter {
     }
 
     /**
+     * Convenience overload exporting table row maps as SARIF v2.1.0 JSON.
+     */
+    public static String toSarif(List<Map<String, String>> rows) {
+        List<LorikeetAPI.Finding> converted = new ArrayList<>();
+        if (rows != null) {
+            for (Map<String, String> row : rows) {
+                if (row != null) {
+                    converted.add(LorikeetAPI.Finding.fromMap(row));
+                }
+            }
+        }
+        return export(converted);
+    }
+
+    /**
+     * Serializes table row maps as pretty-printed JSON.
+     */
+    public static String toJson(List<Map<String, String>> rows) {
+        return JsonCodec.stringify(rows != null ? rows : List.of());
+    }
+
+    /**
      * Builds the SARIF v2.1.0 object model for the given findings.
      */
     public static Map<String, Object> buildSarif(List<LorikeetAPI.Finding> findings) {

@@ -100,7 +100,7 @@ class LorikeetBurpTest {
 
         @SuppressWarnings("unchecked")
         Map<String, Object> r2 = (Map<String, Object>) results.get(1);
-        assertEquals("LORIKEET-102", r2.get("ruleId"));
+        assertEquals("lorikeet/missing-hsts", r2.get("ruleId"));
         assertEquals("note", r2.get("level"));
     }
 
