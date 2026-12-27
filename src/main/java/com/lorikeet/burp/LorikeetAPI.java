@@ -416,6 +416,16 @@ public class LorikeetAPI {
         if (cweId != null && !cweId.isBlank()) {
             args.put("cwe_id", cweId);
         }
+        String engagementId = finding.get("engagement_id");
+        if (engagementId != null && !engagementId.isBlank()) {
+            try {
+                int parsedEngId = Integer.parseInt(engagementId.trim());
+                if (parsedEngId > 0) {
+                    args.put("engagement_id", parsedEngId);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
 
         String text = callTool("findings.create", args);
         Map<String, Object> parsed = parseJsonObjectOrEmpty(text);

@@ -23,6 +23,8 @@ import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -59,6 +61,7 @@ public class FindingsPanel {
     private final JTextArea detailArea;
     private final JLabel countLabel;
     private final JComboBox<String> storeCombo;
+    private final JButton pullBurpButton;
     private final JButton pullButton;
     private final JButton viewAssetsButton;
     private final JButton scanProxyButton;
@@ -98,13 +101,18 @@ public class FindingsPanel {
         JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         toolbar.setOpaque(false);
 
+        pullBurpButton = new JButton("Pull Burp Issues");
+        pullBurpButton.setToolTipText("Pull discovered AuditIssues from Burp Suite SiteMap/Scanner into this table");
+        pullBurpButton.addActionListener(e -> pullBurpIssues());
+        toolbar.add(pullBurpButton);
+
         toolbar.add(new JLabel("Store:"));
         storeCombo = new JComboBox<>(STORE_OPTIONS);
-        storeCombo.setToolTipText("Filter findings by Lorikeet store");
+        storeCombo.setToolTipText("Filter Talon findings by store");
         toolbar.add(storeCombo);
 
-        pullButton = new JButton("Pull Findings");
-        pullButton.setToolTipText("Pull findings from Lorikeet (findings.search)");
+        pullButton = new JButton("Pull Talon");
+        pullButton.setToolTipText("Pull existing findings from Lorikeet Talon (findings.search)");
         pullButton.addActionListener(e -> syncFindings());
         toolbar.add(pullButton);
 
@@ -145,7 +153,7 @@ public class FindingsPanel {
         filterBar.add(severityFilter);
 
         filterBar.add(new JLabel("Status:"));
-        statusFilter = new JComboBox<>(new String[]{"All", "open", "in_progress", "resolved", "pending_review", "passive", "ai_scan"});
+        statusFilter = new JComboBox<>(new String[]{"All", "burp_issue", "open", "in_progress", "resolved", "pending_review", "passive", "ai_scan"});
         statusFilter.addActionListener(e -> applyFilters());
         filterBar.add(statusFilter);
 
@@ -224,6 +232,11 @@ public class FindingsPanel {
         JPanel detailActionBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         detailActionBar.setOpaque(false);
 
+        JButton pushEngButton = new JButton("Push to Engagement");
+        pushEngButton.setToolTipText("Push the selected Burp/AI finding to the client engagement in Lorikeet");
+        pushEngButton.addActionListener(e -> pushSelectedToEngagement());
+        detailActionBar.add(pushEngButton);
+
         JButton repeaterButton = new JButton("Send to Repeater");
         repeaterButton.setToolTipText("Open the affected asset URL in Burp Repeater");
         repeaterButton.addActionListener(e -> sendToRepeater());
@@ -251,6 +264,68 @@ public class FindingsPanel {
     /** Returns the root component. */
     public Component getComponent() {
         return panel;
+    }
+
+    public void pullBurpIssues() {
+        List<AuditIssue> burpIssues = api.siteMap().issues();
+        if (burpIssues == null || burpIssues.isEmpty()) {
+            JOptionPane.showMessageDialog(panel,
+                    "No issues found in Burp Suite SiteMap/Scanner yet. Run a scan or browse targets first.",
+                    "Pull Burp Issues", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        Set<String> existingKeys = new HashSet<>();
+        for (Map<String, String> existing : findings) {
+            existingKeys.add(existing.getOrDefault("title", "") + "|" + existing.getOrDefault("affected_asset", ""));
+        }
+
+        List<Map<String, String>> imported = new ArrayList<>();
+        for (AuditIssue issue : burpIssues) {
+            if (issue == null) {
+                continue;
+            }
+            String title = issue.name() != null ? issue.name() : "Burp Issue";
+            String asset = issue.baseUrl() != null ? issue.baseUrl() : "";
+            String key = title + "|" + asset;
+            if (existingKeys.contains(key)) {
+                continue;
+            }
+            existingKeys.add(key);
+
+            Map<String, String> row = new LinkedHashMap<>();
+            row.put("id", "BURP-" + localAiSeq.getAndIncrement());
+            row.put("title", title);
+            row.put("severity", issue.severity() != null ? issue.severity().name().toLowerCase(Locale.ROOT) : "info");
+            row.put("status", "burp_issue");
+            row.put("affected_asset", asset);
+            row.put("cwe", "");
+            row.put("description", stripHtmlTags(issue.detail()));
+            row.put("remediation", stripHtmlTags(issue.remediation()));
+
+            List<HttpRequestResponse> reqRes = issue.requestResponses();
+            if (reqRes != null && !reqRes.isEmpty() && reqRes.get(0) != null && reqRes.get(0).request() != null) {
+                HttpRequestResponse first = reqRes.get(0);
+                String reqText = first.request().toString();
+                String respText = first.response() != null ? first.response().toString() : "";
+                row.put("evidence", LorikeetAPI.formatHttpTraffic(reqText, respText));
+            }
+            imported.add(row);
+        }
+
+        if (imported.isEmpty()) {
+            JOptionPane.showMessageDialog(panel, "All current Burp Suite issues are already in the table.",
+                    "Pull Burp Issues", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        addFindings(imported);
+    }
+
+    private static String stripHtmlTags(String html) {
+        if (html == null || html.isBlank()) {
+            return "";
+        }
+        return html.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
     }
 
     /**
@@ -530,6 +605,10 @@ public class FindingsPanel {
     private JPopupMenu createRowActionPopupMenu() {
         JPopupMenu popup = new JPopupMenu();
 
+        JMenuItem pushItem = new JMenuItem("Push to Engagement");
+        pushItem.addActionListener(e -> pushSelectedToEngagement());
+        popup.add(pushItem);
+
         JMenuItem repeaterItem = new JMenuItem("Send to Repeater");
         repeaterItem.addActionListener(e -> sendToRepeater());
         popup.add(repeaterItem);
@@ -724,6 +803,103 @@ public class FindingsPanel {
             JOptionPane.showMessageDialog(panel, "Failed to send to Repeater: " + ex.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
         }
+    }
+
+    /**
+     * Pushes the selected Burp/AI finding to the client engagement via {@code findings.create}.
+     */
+    private void pushSelectedToEngagement() {
+        Map<String, String> selected = getSelectedFinding();
+        if (selected == null) {
+            return;
+        }
+
+        JTextField titleField = new JTextField(selected.getOrDefault("title", ""), 32);
+        JComboBox<String> sevCombo = new JComboBox<>(new String[]{"critical", "high", "medium", "low", "info"});
+        String existingSev = selected.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
+        sevCombo.setSelectedItem(existingSev);
+        JTextField assetField = new JTextField(selected.getOrDefault("affected_asset", ""), 32);
+        JTextField cweField = new JTextField(selected.getOrDefault("cwe", ""), 14);
+        JTextField engField = new JTextField("", 14);
+        JTextArea descArea = new JTextArea(selected.getOrDefault("description", ""), 4, 32);
+        descArea.setLineWrap(true);
+        descArea.setWrapStyleWord(true);
+
+        JPanel form = new JPanel(new GridBagLayout());
+        GridBagConstraints g = new GridBagConstraints();
+        g.insets = new Insets(4, 4, 4, 4);
+        g.anchor = GridBagConstraints.WEST;
+        g.fill = GridBagConstraints.HORIZONTAL;
+
+        int r = 0;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Title:"), g);
+        g.gridx = 1; form.add(titleField, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Severity:"), g);
+        g.gridx = 1; form.add(sevCombo, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Affected Asset:"), g);
+        g.gridx = 1; form.add(assetField, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("CWE ID (optional):"), g);
+        g.gridx = 1; form.add(cweField, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Engagement ID (optional):"), g);
+        g.gridx = 1; form.add(engField, g); r++;
+        g.gridx = 0; g.gridy = r; g.anchor = GridBagConstraints.NORTHWEST; form.add(new JLabel("Description:"), g);
+        g.gridx = 1; form.add(new JScrollPane(descArea), g);
+
+        int confirm = JOptionPane.showConfirmDialog(panel, form, "Push Finding to Client Engagement",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (confirm != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String title = titleField.getText().trim();
+        String asset = assetField.getText().trim();
+        if (title.isEmpty() || asset.isEmpty()) {
+            JOptionPane.showMessageDialog(panel, "Title and Affected Asset are required.",
+                    "Push to Engagement", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        Map<String, String> payload = new LinkedHashMap<>();
+        payload.put("title", title);
+        payload.put("severity", (String) sevCombo.getSelectedItem());
+        payload.put("affected_asset", asset);
+        payload.put("description", descArea.getText().trim().isEmpty() ? title : descArea.getText().trim());
+        payload.put("evidence", selected.getOrDefault("evidence", "Observed in Burp Suite: " + asset));
+        if (!selected.getOrDefault("remediation", "").isBlank()) {
+            payload.put("remediation", selected.get("remediation"));
+        }
+        if (!cweField.getText().trim().isEmpty()) {
+            payload.put("cwe_id", cweField.getText().trim());
+        }
+        if (!engField.getText().trim().isEmpty()) {
+            payload.put("engagement_id", engField.getText().trim());
+        }
+
+        new SwingWorker<Map<String, String>, Void>() {
+            @Override
+            protected Map<String, String> doInBackground() {
+                return lorikeetApi.pushFinding(payload);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Map<String, String> res = get();
+                    String id = res.getOrDefault("finding_id", "");
+                    String state = res.getOrDefault("review_state", "pending_review");
+                    String msg = res.getOrDefault("message", "");
+                    String summary = id.isBlank()
+                            ? "Finding submitted (" + state + "). " + msg
+                            : "Finding #" + id + " created (" + state + ").";
+                    JOptionPane.showMessageDialog(panel, summary.trim(), "Push to Engagement", JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception ex) {
+                    String err = rootCauseMessage(ex);
+                    api.logging().logToError("Push to engagement failed: " + err);
+                    JOptionPane.showMessageDialog(panel, "Failed to push finding: " + err,
+                            "Push to Engagement Error", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     /**
