@@ -537,6 +537,7 @@ public class FindingsPanel {
         String title = finding.getOrDefault("title", "Lorikeet Finding");
         String asset = finding.getOrDefault("affected_asset", "");
         AuditIssueSeverity severity = mapSeverity(finding.getOrDefault("severity", ""));
+        AuditIssueConfidence confidence = mapConfidence(finding.getOrDefault("confidence", ""));
         String detail = "<p>" + escapeHtml(finding.getOrDefault("description", title)) + "</p><!-- lorikeet-extension -->";
         String remediation = "<p>" + escapeHtml(finding.getOrDefault("remediation", "")) + "</p>";
         List<HttpRequestResponse> reqResList = (evidence != null && evidence.length > 0 && evidence[0] != null)
@@ -549,7 +550,7 @@ public class FindingsPanel {
                 remediation,
                 asset,
                 severity,
-                AuditIssueConfidence.FIRM,
+                confidence,
                 null,
                 null,
                 severity,
@@ -689,6 +690,9 @@ public class FindingsPanel {
                         for (Map<String, String> f : found) {
                             if (f.getOrDefault("id", "").startsWith("LORY-AI-")) {
                                 f.put("id", "LORY-AI-" + localAiSeq.getAndIncrement());
+                            }
+                            if ("low".equalsIgnoreCase(f.getOrDefault("confidence", "").trim())) {
+                                continue;
                             }
                             discovered.add(f);
                             if (!f.getOrDefault("affected_asset", "").isBlank()) {
@@ -1467,6 +1471,17 @@ public class FindingsPanel {
             case "medium" -> AuditIssueSeverity.MEDIUM;
             case "low" -> AuditIssueSeverity.LOW;
             default -> AuditIssueSeverity.INFORMATION;
+        };
+    }
+
+    private static AuditIssueConfidence mapConfidence(String confidence) {
+        if (confidence == null) {
+            return AuditIssueConfidence.TENTATIVE;
+        }
+        return switch (confidence.trim().toLowerCase(Locale.ROOT)) {
+            case "high", "certain" -> AuditIssueConfidence.CERTAIN;
+            case "medium", "firm" -> AuditIssueConfidence.FIRM;
+            default -> AuditIssueConfidence.TENTATIVE;
         };
     }
 
