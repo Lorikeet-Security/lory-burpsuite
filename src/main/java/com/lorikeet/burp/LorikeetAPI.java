@@ -602,8 +602,24 @@ public class LorikeetAPI {
         if (limit > 0) {
             args.put("limit", limit);
         }
-        String[] fields = {"affected_asset", "findings_count", "high_or_above", "scope"};
-        return callToolForObjectArray("findings.assets", args, fields);
+        String[] fields = {"asset", "affected_asset", "findings_count", "high_or_above", "scope_verdict", "scope"};
+        List<Map<String, String>> rows = callToolForObjectArray("findings.assets", args, fields);
+        for (Map<String, String> row : rows) {
+            String asset = row.getOrDefault("asset", "");
+            if (asset.isBlank()) {
+                asset = row.getOrDefault("affected_asset", "");
+            }
+            row.put("affected_asset", asset);
+            row.put("asset", asset);
+
+            String verdict = row.getOrDefault("scope_verdict", "");
+            if (verdict.isBlank()) {
+                verdict = row.getOrDefault("scope", "");
+            }
+            row.put("scope", verdict.isBlank() ? "unknown" : verdict);
+            row.put("scope_verdict", verdict.isBlank() ? "unknown" : verdict);
+        }
+        return rows;
     }
 
     /**
