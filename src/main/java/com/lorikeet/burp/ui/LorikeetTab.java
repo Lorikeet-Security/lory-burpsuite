@@ -44,6 +44,7 @@ public class LorikeetTab {
                 @Override
                 protected void done() {
                     findingsPanel.refreshRoleUi();
+                    findingsPanel.refreshProjects();
                 }
             }.execute();
         }

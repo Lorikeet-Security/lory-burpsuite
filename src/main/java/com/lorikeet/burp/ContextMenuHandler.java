@@ -160,28 +160,23 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
     }
 
     /**
-     * Fetches engagements in the background and then opens the Create Finding dialog.
+     * Fetches projects and engagements in the background and then opens the Create Finding dialog.
      */
     private void openCreateFindingDialog(HttpRequestResponse reqRes) {
-        new SwingWorker<List<Map<String, String>>, Void>() {
+        new SwingWorker<FindingsPanel.TargetLists, Void>() {
             @Override
-            protected List<Map<String, String>> doInBackground() {
-                try {
-                    return lorikeetApi.getEngagements(50);
-                } catch (Exception ex) {
-                    api.logging().logToOutput("Could not pull engagements list (falling back to manual ID): " + ex.getMessage());
-                    return List.of();
-                }
+            protected FindingsPanel.TargetLists doInBackground() {
+                return FindingsPanel.fetchTargetLists(lorikeetApi, api);
             }
 
             @Override
             protected void done() {
-                List<Map<String, String>> engagements = List.of();
+                FindingsPanel.TargetLists targets = new FindingsPanel.TargetLists(List.of(), List.of());
                 try {
-                    engagements = get();
+                    targets = get();
                 } catch (Exception ignored) {
                 }
-                reportFinding(reqRes, engagements);
+                reportFinding(reqRes, targets.projects(), targets.engagements());
             }
         }.execute();
     }
@@ -191,13 +186,16 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
      * then pushes it to the Lorikeet platform. The server scope-checks the
      * affected asset and will reject out-of-scope targets.
      */
-    private void reportFinding(HttpRequestResponse reqRes, List<Map<String, String>> engagements) {
+    private void reportFinding(
+            HttpRequestResponse reqRes,
+            List<Map<String, String>> projects,
+            List<Map<String, String>> engagements) {
         HttpRequest request = reqRes.request();
         String url = request.url();
 
         JTextField customEngField = new JTextField("", 14);
         JComboBox<FindingsPanel.ProjectChoice> projectCombo =
-                FindingsPanel.buildProjectCombo(lorikeetApi, engagements, customEngField);
+                FindingsPanel.buildProjectCombo(lorikeetApi, projects, engagements, customEngField);
         JTextField assetField = new JTextField(truncateUrl(url, 255), 30);
         assetField.setToolTipText(truncateUrl(url, 255));
         JTextField titleField = new JTextField("", 30);
@@ -265,18 +263,15 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
             return;
         }
 
-        String engagementId = FindingsPanel.resolveProjectId(projectCombo, customEngField);
-        lorikeetApi.saveEngagementId(engagementId);
-
         Map<String, String> finding = new LinkedHashMap<>();
+        String targetId = FindingsPanel.applyProjectTarget(projectCombo, customEngField, finding);
+        lorikeetApi.saveEngagementId(targetId);
+
         finding.put("title", titleField.getText().trim());
         finding.put("severity", ((String) severityBox.getSelectedItem()).toLowerCase());
         finding.put("description", descArea.getText().trim());
         finding.put("affected_asset", asset);
         finding.put("cwe_id", cweField.getText().trim());
-        if (!engagementId.isEmpty()) {
-            finding.put("engagement_id", engagementId);
-        }
 
         // Include the raw request as evidence
         String evidence = request.toString();

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -52,7 +53,6 @@ import java.util.concurrent.atomic.AtomicLong;
 public class FindingsPanel {
 
     private static final String[] COLUMN_NAMES = {"ID", "Title", "Severity", "Status", "Affected Asset", "CWE"};
-    private static final String[] PROJECT_OPTIONS = {"All Projects", "Lory Engagements", "Pentest", "Incidents"};
     private static final String EMPTY_DETAIL_TEXT =
             "Select a finding above to inspect its full description, evidence, and remediation.\n\n"
                     + "Use \"Pull Burp Issues\" to import Burp Scanner issues, \"Pull Talon\" to sync remote findings, "
@@ -66,7 +66,7 @@ public class FindingsPanel {
     private final JTextArea detailArea;
     private final JLabel countLabel;
     private final JLabel roleLabel;
-    private final JComboBox<String> projectCombo;
+    private final JComboBox<ProjectChoice> projectCombo;
     private final JButton pullBurpButton;
     private final JButton pushTalonButton;
     private final JButton pullButton;
@@ -91,6 +91,9 @@ public class FindingsPanel {
 
     /** Local sequence for findings added from Lory AI scans without a server ID. */
     private final AtomicInteger localAiSeq = new AtomicInteger(1);
+
+    /** Prevents concurrent project list refreshes. */
+    private final AtomicBoolean projectsLoading = new AtomicBoolean(false);
 
     /**
      * Constructs the findings panel.
@@ -137,8 +140,9 @@ public class FindingsPanel {
         filterBar.setOpaque(false);
 
         filterBar.add(new JLabel("Project:"));
-        projectCombo = new JComboBox<>(PROJECT_OPTIONS);
-        projectCombo.setToolTipText("Filter Talon findings by project type");
+        projectCombo = new JComboBox<>(new DefaultComboBoxModel<>(
+                new ProjectChoice[]{new ProjectChoice("", "All Projects")}));
+        projectCombo.setToolTipText("Filter Talon findings by PTaaS project");
         projectCombo.addActionListener(e -> applyFilters());
         filterBar.add(projectCombo);
 
@@ -309,15 +313,72 @@ public class FindingsPanel {
 
         if (!lorikeetApi.isConfigured()) {
             roleLabel.setText("Not connected");
-        } else if (consultant) {
-            roleLabel.setText("Consultant Mode (Write)");
-        } else if (canRetest) {
-            roleLabel.setText("Client Mode (Retest Enabled)");
         } else {
-            roleLabel.setText("Client Mode (Read-Only)");
+            if (projectCombo.getItemCount() <= 1) {
+                refreshProjects();
+            }
+            if (consultant) {
+                roleLabel.setText("Consultant Mode (Write)");
+            } else if (canRetest) {
+                roleLabel.setText("Client Mode (Retest Enabled)");
+            } else {
+                roleLabel.setText("Client Mode (Read-Only)");
+            }
         }
         panel.revalidate();
         panel.repaint();
+    }
+
+    /**
+     * Populates {@link #projectCombo} asynchronously from {@code projects.list}.
+     */
+    public void refreshProjects() {
+        if (!lorikeetApi.isConfigured() || !projectsLoading.compareAndSet(false, true)) {
+            return;
+        }
+        ProjectChoice current = (ProjectChoice) projectCombo.getSelectedItem();
+        String prevSelectedId = current != null ? current.id() : "";
+
+        new SwingWorker<List<Map<String, String>>, Void>() {
+            @Override
+            protected List<Map<String, String>> doInBackground() {
+                try {
+                    return lorikeetApi.getProjects(50);
+                } catch (Exception ex) {
+                    api.logging().logToOutput("Could not pull projects list: " + ex.getMessage());
+                    return List.of();
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<Map<String, String>> projects = get();
+                    DefaultComboBoxModel<ProjectChoice> model = new DefaultComboBoxModel<>();
+                    ProjectChoice allProjects = new ProjectChoice("", "All Projects", "");
+                    model.addElement(allProjects);
+                    ProjectChoice toSelect = allProjects;
+
+                    for (Map<String, String> project : projects) {
+                        String id = project.getOrDefault("id", "").trim();
+                        if (id.isEmpty()) {
+                            continue;
+                        }
+                        ProjectChoice choice = new ProjectChoice(id, formatProjectLabel(project), "project");
+                        model.addElement(choice);
+                        if (id.equals(prevSelectedId)) {
+                            toSelect = choice;
+                        }
+                    }
+
+                    projectCombo.setModel(model);
+                    projectCombo.setSelectedItem(toSelect);
+                } catch (Exception ignored) {
+                } finally {
+                    projectsLoading.set(false);
+                }
+            }
+        }.execute();
     }
 
     /** Returns the root component. */
@@ -415,12 +476,27 @@ public class FindingsPanel {
         pullButton.setEnabled(false);
         countLabel.setText("Pulling...");
 
-        String selectedStore = (String) projectCombo.getSelectedItem();
+        if (projectCombo.getItemCount() <= 1) {
+            refreshProjects();
+        }
+
+        ProjectChoice selectedProject = (ProjectChoice) projectCombo.getSelectedItem();
+        Integer projectId = null;
+        if (selectedProject != null && !selectedProject.id().isBlank()) {
+            try {
+                int parsed = Integer.parseInt(selectedProject.id().trim());
+                if (parsed > 0) {
+                    projectId = parsed;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        final Integer targetProjectId = projectId;
 
         new SwingWorker<List<Map<String, String>>, Void>() {
             @Override
             protected List<Map<String, String>> doInBackground() {
-                return lorikeetApi.getFindings(selectedStore, null, 100);
+                return lorikeetApi.getFindings(null, null, null, null, 100, targetProjectId);
             }
 
             @Override
@@ -789,9 +865,9 @@ public class FindingsPanel {
         String search = searchField.getText() != null ? searchField.getText().trim().toLowerCase(Locale.ROOT) : "";
         String sev = (String) severityFilter.getSelectedItem();
         String status = (String) statusFilter.getSelectedItem();
-        String selectedProject = (String) projectCombo.getSelectedItem();
-        String normProject = LorikeetAPI.normalizeStore(selectedProject);
-        boolean filterProject = !normProject.isBlank() && !"all".equals(normProject);
+        ProjectChoice selectedProject = (ProjectChoice) projectCombo.getSelectedItem();
+        String selectedProjectId = selectedProject != null ? selectedProject.id().trim() : "";
+        boolean filterProject = !selectedProjectId.isEmpty();
 
         RowFilter<DefaultTableModel, Integer> filter = new RowFilter<>() {
             @Override
@@ -800,13 +876,8 @@ public class FindingsPanel {
                     int modelIdx = entry.getIdentifier();
                     if (modelIdx >= 0 && modelIdx < findings.size()) {
                         Map<String, String> row = findings.get(modelIdx);
-                        String rawRowStore = !row.getOrDefault("store", "").isBlank()
-                                ? row.get("store")
-                                : !row.getOrDefault("source", "").isBlank()
-                                ? row.get("source")
-                                : row.getOrDefault("project_type", "");
-                        String rowStore = LorikeetAPI.normalizeStore(rawRowStore);
-                        if (!normProject.equalsIgnoreCase(rowStore)) {
+                        String rowProjectId = row.getOrDefault("project_id", "").trim();
+                        if (!rowProjectId.isEmpty() && !selectedProjectId.equals(rowProjectId)) {
                             return false;
                         }
                     }
@@ -999,15 +1070,10 @@ public class FindingsPanel {
         detailPushTalonButton.setEnabled(false);
         countLabel.setText("Loading projects...");
 
-        new SwingWorker<List<Map<String, String>>, Void>() {
+        new SwingWorker<TargetLists, Void>() {
             @Override
-            protected List<Map<String, String>> doInBackground() {
-                try {
-                    return lorikeetApi.getEngagements(50);
-                } catch (Exception ex) {
-                    api.logging().logToOutput("Could not pull engagements list (falling back to manual ID): " + ex.getMessage());
-                    return List.of();
-                }
+            protected TargetLists doInBackground() {
+                return fetchTargetLists(lorikeetApi, api);
             }
 
             @Override
@@ -1016,24 +1082,66 @@ public class FindingsPanel {
                 detailPushTalonButton.setEnabled(true);
                 updateCountLabel();
 
-                List<Map<String, String>> engagements = List.of();
+                TargetLists targets = new TargetLists(List.of(), List.of());
                 try {
-                    engagements = get();
+                    targets = get();
                 } catch (Exception ignored) {
                 }
 
                 if (selectedList.isEmpty()) {
-                    pushSingleToTalon(Map.of(), engagements);
+                    pushSingleToTalon(Map.of(), targets.projects(), targets.engagements());
                 } else if (selectedList.size() == 1) {
-                    pushSingleToTalon(selectedList.get(0), engagements);
+                    pushSingleToTalon(selectedList.get(0), targets.projects(), targets.engagements());
                 } else {
-                    pushBulkToTalon(selectedList, engagements);
+                    pushBulkToTalon(selectedList, targets.projects(), targets.engagements());
                 }
             }
         }.execute();
     }
 
-    public record ProjectChoice(String id, String label) {
+    public record TargetLists(List<Map<String, String>> projects, List<Map<String, String>> engagements) {
+    }
+
+    public static TargetLists fetchTargetLists(LorikeetAPI lorikeetApi, MontoyaApi api) {
+        List<Map<String, String>> projects = List.of();
+        try {
+            projects = lorikeetApi.getProjects(50);
+        } catch (Exception ex) {
+            api.logging().logToOutput("Could not pull projects list (falling back): " + ex.getMessage());
+        }
+        List<Map<String, String>> engagements = List.of();
+        try {
+            engagements = lorikeetApi.getEngagements(50);
+        } catch (Exception ex) {
+            api.logging().logToOutput("Could not pull engagements list (falling back to manual ID): " + ex.getMessage());
+        }
+        return new TargetLists(projects, engagements);
+    }
+
+    private static String formatProjectLabel(Map<String, String> project) {
+        String id = project.getOrDefault("id", "").trim();
+        String name = project.getOrDefault("project_name", "").trim();
+        String sow = project.getOrDefault("sow", "").trim();
+        String status = project.getOrDefault("status", "").trim();
+        StringBuilder label = new StringBuilder();
+        label.append(name.isEmpty() ? "Project #" + id : name);
+        if (!sow.isEmpty()) {
+            String formattedSow = sow.startsWith("#") ? sow : (sow.matches("\\d+") ? "#" + sow : sow);
+            label.append(" (").append(formattedSow).append(")");
+        } else if (!id.isEmpty()) {
+            label.append(" (#").append(id).append(")");
+        }
+        if (!status.isEmpty()) {
+            label.append(" [").append(status).append("]");
+        }
+        return label.toString();
+    }
+
+    public record ProjectChoice(String id, String label, String kind) {
+        public ProjectChoice(String id, String label) {
+            this(id, label, "");
+        }
+
         @Override
         public String toString() {
             return label;
@@ -1044,10 +1152,31 @@ public class FindingsPanel {
             LorikeetAPI lorikeetApi,
             List<Map<String, String>> engagements,
             JTextField customIdField) {
+        return buildProjectCombo(lorikeetApi, List.of(), engagements, customIdField);
+    }
+
+    public static JComboBox<ProjectChoice> buildProjectCombo(
+            LorikeetAPI lorikeetApi,
+            List<Map<String, String>> projects,
+            List<Map<String, String>> engagements,
+            JTextField customIdField) {
         DefaultComboBoxModel<ProjectChoice> model = new DefaultComboBoxModel<>();
-        model.addElement(new ProjectChoice("", "(Workspace / No specific project)"));
+        model.addElement(new ProjectChoice("", "(Workspace / No specific project)", ""));
         String savedId = lorikeetApi.getSavedEngagementId();
         ProjectChoice toSelect = null;
+
+        for (Map<String, String> project : projects) {
+            String id = project.getOrDefault("id", "").trim();
+            if (id.isEmpty()) {
+                continue;
+            }
+            String label = "[Project] " + formatProjectLabel(project);
+            ProjectChoice choice = new ProjectChoice(id, label, "project");
+            model.addElement(choice);
+            if (toSelect == null && id.equals(savedId)) {
+                toSelect = choice;
+            }
+        }
 
         for (Map<String, String> eng : engagements) {
             String id = eng.getOrDefault("id", "").trim();
@@ -1056,14 +1185,14 @@ public class FindingsPanel {
             }
             String asset = eng.getOrDefault("target_asset", "");
             String status = eng.getOrDefault("status", "");
-            String label = "#" + id + (asset.isEmpty() ? "" : " - " + asset) + (status.isEmpty() ? "" : " [" + status + "]");
-            ProjectChoice choice = new ProjectChoice(id, label);
+            String label = "[Lory] #" + id + (asset.isEmpty() ? "" : " - " + asset) + (status.isEmpty() ? "" : " [" + status + "]");
+            ProjectChoice choice = new ProjectChoice(id, label, "engagement");
             model.addElement(choice);
-            if (id.equals(savedId)) {
+            if (toSelect == null && id.equals(savedId)) {
                 toSelect = choice;
             }
         }
-        ProjectChoice customChoice = new ProjectChoice("__custom__", "Custom Project / Engagement ID...");
+        ProjectChoice customChoice = new ProjectChoice("__custom__", "Custom ID...", "custom");
         model.addElement(customChoice);
 
         JComboBox<ProjectChoice> combo = new JComboBox<>(model);
@@ -1096,9 +1225,35 @@ public class FindingsPanel {
         return sel.id();
     }
 
-    private void pushSingleToTalon(Map<String, String> selected, List<Map<String, String>> engagements) {
+    public static String applyProjectTarget(
+            JComboBox<ProjectChoice> combo,
+            JTextField customIdField,
+            Map<String, String> payload) {
+        ProjectChoice sel = (ProjectChoice) combo.getSelectedItem();
+        if (sel == null) {
+            return "";
+        }
+        if ("__custom__".equals(sel.id())) {
+            String customId = customIdField.getText().trim();
+            if (!customId.isEmpty()) {
+                payload.put("engagement_id", customId);
+            }
+            return customId;
+        }
+        if (sel.id().isBlank()) {
+            return "";
+        }
+        String key = "project".equals(sel.kind()) ? "project_id" : "engagement_id";
+        payload.put(key, sel.id());
+        return sel.id();
+    }
+
+    private void pushSingleToTalon(
+            Map<String, String> selected,
+            List<Map<String, String>> projects,
+            List<Map<String, String>> engagements) {
         JTextField customEngField = new JTextField("", 14);
-        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(lorikeetApi, engagements, customEngField);
+        JComboBox<ProjectChoice> targetCombo = buildProjectCombo(lorikeetApi, projects, engagements, customEngField);
         JTextField titleField = new JTextField(selected.getOrDefault("title", ""), 32);
         JComboBox<String> sevCombo = new JComboBox<>(new String[]{"critical", "high", "medium", "low", "info"});
         String existingSev = selected.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
@@ -1117,7 +1272,7 @@ public class FindingsPanel {
 
         int r = 0;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Project / Engagement:"), g);
-        g.gridx = 1; form.add(projectCombo, g); r++;
+        g.gridx = 1; form.add(targetCombo, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Custom ID (if selected):"), g);
         g.gridx = 1; form.add(customEngField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Title:"), g);
@@ -1145,10 +1300,10 @@ public class FindingsPanel {
             return;
         }
 
-        String engId = resolveProjectId(projectCombo, customEngField);
-        lorikeetApi.saveEngagementId(engId);
-
         Map<String, String> payload = new LinkedHashMap<>();
+        String targetId = applyProjectTarget(targetCombo, customEngField, payload);
+        lorikeetApi.saveEngagementId(targetId);
+
         payload.put("title", title);
         payload.put("severity", (String) sevCombo.getSelectedItem());
         payload.put("affected_asset", asset);
@@ -1159,9 +1314,6 @@ public class FindingsPanel {
         }
         if (!cweField.getText().trim().isEmpty()) {
             payload.put("cwe_id", cweField.getText().trim());
-        }
-        if (!engId.isEmpty()) {
-            payload.put("engagement_id", engId);
         }
 
         new SwingWorker<Map<String, String>, Void>() {
@@ -1191,9 +1343,12 @@ public class FindingsPanel {
         }.execute();
     }
 
-    private void pushBulkToTalon(List<Map<String, String>> selectedList, List<Map<String, String>> engagements) {
+    private void pushBulkToTalon(
+            List<Map<String, String>> selectedList,
+            List<Map<String, String>> projects,
+            List<Map<String, String>> engagements) {
         JTextField customEngField = new JTextField("", 14);
-        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(lorikeetApi, engagements, customEngField);
+        JComboBox<ProjectChoice> targetCombo = buildProjectCombo(lorikeetApi, projects, engagements, customEngField);
         JPanel form = new JPanel(new GridBagLayout());
         GridBagConstraints g = new GridBagConstraints();
         g.insets = new Insets(4, 4, 4, 4);
@@ -1205,7 +1360,7 @@ public class FindingsPanel {
         g.gridy = 1; g.gridwidth = 1;
         form.add(new JLabel("Project / Engagement:"), g);
         g.gridx = 1;
-        form.add(projectCombo, g);
+        form.add(targetCombo, g);
         g.gridx = 0; g.gridy = 2;
         form.add(new JLabel("Custom ID (if selected):"), g);
         g.gridx = 1;
@@ -1218,8 +1373,9 @@ public class FindingsPanel {
             return;
         }
 
-        String engId = resolveProjectId(projectCombo, customEngField);
-        lorikeetApi.saveEngagementId(engId);
+        Map<String, String> targetSelection = new LinkedHashMap<>();
+        String targetId = applyProjectTarget(targetCombo, customEngField, targetSelection);
+        lorikeetApi.saveEngagementId(targetId);
 
         pushTalonButton.setEnabled(false);
         detailPushTalonButton.setEnabled(false);
@@ -1238,7 +1394,7 @@ public class FindingsPanel {
                         errors++;
                         continue;
                     }
-                    Map<String, String> payload = new LinkedHashMap<>();
+                    Map<String, String> payload = new LinkedHashMap<>(targetSelection);
                     payload.put("title", title);
                     String sev = item.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
                     payload.put("severity", sev.isBlank() ? "medium" : sev);
@@ -1251,9 +1407,6 @@ public class FindingsPanel {
                     }
                     if (!item.getOrDefault("cwe_id", "").isBlank()) {
                         payload.put("cwe_id", item.get("cwe_id"));
-                    }
-                    if (!engId.isEmpty()) {
-                        payload.put("engagement_id", engId);
                     }
                     try {
                         Map<String, String> res = lorikeetApi.pushFinding(payload);

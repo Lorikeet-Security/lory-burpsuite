@@ -377,6 +377,29 @@ public class LorikeetAPI {
      * {@code severity}, {@code status}, {@code affected_asset}, {@code cwe})
      */
     public List<Map<String, String>> getFindings(String store, String severity, String status, String query, int limit) {
+        return getFindings(store, severity, status, query, limit, null);
+    }
+
+    /**
+     * Searches findings across Lorikeet stores ({@code pentest}, {@code engagement},
+     * {@code incident}) or a specific PTaaS project using {@code findings.search}.
+     *
+     * @param store     optional store filter ({@code pentest}, {@code engagement}, {@code incident})
+     * @param severity  optional severity filter
+     * @param status    optional status filter
+     * @param query     optional search query
+     * @param limit     maximum number of findings to return (ignored if {@code <= 0})
+     * @param projectId optional Talon PTaaS project ID (ignored if {@code null} or {@code <= 0})
+     * @return list of finding summary maps ({@code id}, {@code store}, {@code title},
+     * {@code severity}, {@code status}, {@code affected_asset}, {@code cwe}, {@code project_id})
+     */
+    public List<Map<String, String>> getFindings(
+            String store,
+            String severity,
+            String status,
+            String query,
+            int limit,
+            Integer projectId) {
         Map<String, Object> args = new LinkedHashMap<>();
         String normalizedStore = normalizeStore(store);
         if (!normalizedStore.isBlank() && !"all".equals(normalizedStore)) {
@@ -394,6 +417,9 @@ public class LorikeetAPI {
         if (limit > 0) {
             args.put("limit", limit);
         }
+        if (projectId != null && projectId > 0) {
+            args.put("project_id", projectId);
+        }
 
         String text = callTool("findings.search", args);
         List<Map<String, Object>> rows = extractObjectList(text);
@@ -410,6 +436,10 @@ public class LorikeetAPI {
             item.put("affected_asset", JsonCodec.asString(row.get("affected_asset")));
             item.put("cwe", cwe);
             item.put("cwe_id", cwe);
+            String rowProjectId = JsonCodec.asString(row.get("project_id"));
+            if (!rowProjectId.isBlank()) {
+                item.put("project_id", rowProjectId);
+            }
             results.add(item);
         }
         return results;
@@ -541,16 +571,8 @@ public class LorikeetAPI {
         if (cweId != null && !cweId.isBlank()) {
             args.put("cwe_id", cweId);
         }
-        String engagementId = finding.get("engagement_id");
-        if (engagementId != null && !engagementId.isBlank()) {
-            try {
-                int parsedEngId = Integer.parseInt(engagementId.trim());
-                if (parsedEngId > 0) {
-                    args.put("engagement_id", parsedEngId);
-                }
-            } catch (NumberFormatException ignored) {
-            }
-        }
+        putPositiveIntArg(args, "project_id", finding.get("project_id"));
+        putPositiveIntArg(args, "engagement_id", finding.get("engagement_id"));
 
         String text = callTool("findings.create", args);
         Map<String, Object> parsed = parseJsonObjectOrEmpty(text);
@@ -627,6 +649,18 @@ public class LorikeetAPI {
     }
 
     /**
+     * Lists PTaaS projects for the authenticated company via {@code projects.list}.
+     */
+    public List<Map<String, String>> getProjects(int limit) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        if (limit > 0) {
+            args.put("limit", limit);
+        }
+        String[] fields = {"id", "project_name", "project_type", "sow", "status", "start_date", "end_date"};
+        return callToolForObjectArray("projects.list", args, fields);
+    }
+
+    /**
      * Pulls engagements / projects for the authenticated company via {@code engagements.list}.
      */
     public List<Map<String, String>> getEngagements(int limit) {
@@ -636,6 +670,19 @@ public class LorikeetAPI {
         }
         String[] fields = {"id", "target_asset", "engagement_types", "depth", "status", "findings_count", "created_at"};
         return callToolForObjectArray("engagements.list", args, fields);
+    }
+
+    private static void putPositiveIntArg(Map<String, Object> args, String key, String rawValue) {
+        if (rawValue == null || rawValue.isBlank()) {
+            return;
+        }
+        try {
+            int parsed = Integer.parseInt(rawValue.trim());
+            if (parsed > 0) {
+                args.put(key, parsed);
+            }
+        } catch (NumberFormatException ignored) {
+        }
     }
 
     /**

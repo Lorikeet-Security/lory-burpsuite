@@ -18,7 +18,7 @@ import javax.swing.SwingUtilities;
 public class LorikeetExtension implements BurpExtension {
 
     public static final String EXTENSION_NAME = "Lory";
-    public static final String VERSION = "1.3.3";
+    public static final String VERSION = "1.3.4";
 
     private MontoyaApi api;
     private Logging logging;
