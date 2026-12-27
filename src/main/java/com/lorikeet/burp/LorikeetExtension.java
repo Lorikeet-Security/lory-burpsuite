@@ -6,6 +6,8 @@ import burp.api.montoya.logging.Logging;
 
 import com.lorikeet.burp.ui.LorikeetTab;
 
+import javax.swing.SwingUtilities;
+
 /**
  * Main entry point for the Lorikeet Security Burp Suite extension.
  *
@@ -39,14 +41,19 @@ public class LorikeetExtension implements BurpExtension {
         // Initialize the API client with persistence support
         this.lorikeetApi = new LorikeetAPI(api);
 
-        // Build and register the main UI tab
-        this.tab = new LorikeetTab(api, lorikeetApi);
-        api.userInterface().registerSuiteTab(EXTENSION_NAME, tab.getUiComponent());
+        // Build UI and register handlers on the Swing EDT
+        SwingUtilities.invokeLater(() -> {
+            this.tab = new LorikeetTab(api, lorikeetApi);
+            api.userInterface().registerSuiteTab(EXTENSION_NAME, tab.getUiComponent());
 
-        // Register context menu handler
-        api.userInterface().registerContextMenuItemsProvider(
-                new ContextMenuHandler(api, lorikeetApi, tab)
-        );
+            api.userInterface().registerContextMenuItemsProvider(
+                    new ContextMenuHandler(api, lorikeetApi, tab)
+            );
+
+            api.http().registerHttpHandler(
+                    new PassiveCorrelationHandler(api, tab.getFindingsPanel())
+            );
+        });
 
         // Register unload handler
         api.extension().registerUnloadingHandler(() ->

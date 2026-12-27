@@ -142,13 +142,10 @@ public class SettingsPanel {
         String url = urlField.getText().trim();
         String key = new String(keyField.getPassword()).trim();
 
-        // Temporarily apply settings for the test
-        lorikeetApi.saveSettings(url, key);
-
         new SwingWorker<String, Void>() {
             @Override
             protected String doInBackground() {
-                return lorikeetApi.authenticate(key);
+                return lorikeetApi.authenticate(url, key);
             }
 
             @Override
@@ -156,6 +153,7 @@ public class SettingsPanel {
                 try {
                     String result = get();
                     if ("OK".equals(result)) {
+                        lorikeetApi.saveSettings(url, key);
                         statusLabel.setForeground(new Color(0x4C, 0xAF, 0x50));
                         statusLabel.setText("Connection successful -- authenticated.");
                     } else {

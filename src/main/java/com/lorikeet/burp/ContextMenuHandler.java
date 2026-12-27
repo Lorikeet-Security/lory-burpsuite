@@ -58,7 +58,17 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         JMenuItem scopeItem = new JMenuItem("Check Lorikeet Scope");
         scopeItem.addActionListener(e -> {
             HttpRequest request = selectedMessages.get(0).request();
-            checkScope(hostFromUrl(request.url()));
+            if (request == null) {
+                JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
+                        "Lorikeet Scope Check", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            try {
+                checkScope(LorikeetAPI.parseHostPort(request.url()).host());
+            } catch (LorikeetAPI.LorikeetApiException ex) {
+                JOptionPane.showMessageDialog(suiteFrame(), "Invalid URL: " + ex.getMessage(),
+                        "Lorikeet Scope Check", JOptionPane.ERROR_MESSAGE);
+            }
         });
         items.add(scopeItem);
 
@@ -66,6 +76,11 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         JMenuItem reportItem = new JMenuItem("Report Finding to Lorikeet");
         reportItem.addActionListener(e -> {
             HttpRequestResponse reqRes = selectedMessages.get(0);
+            if (reqRes.request() == null) {
+                JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
+                        "Report Finding to Lorikeet", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
             reportFinding(reqRes);
         });
         items.add(reportItem);
@@ -74,7 +89,12 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         JMenuItem kbItem = new JMenuItem("Search Lorikeet Knowledge Base");
         kbItem.addActionListener(e -> {
             HttpRequest request = selectedMessages.get(0).request();
-            searchKnowledgeBase(request.path());
+            if (request == null) {
+                JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
+                        "Search Lorikeet Knowledge Base", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            searchKnowledgeBase(request.pathWithoutQuery());
         });
         items.add(kbItem);
 
@@ -98,13 +118,13 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     Map<String, String> result = get();
                     String verdict = result.getOrDefault("verdict", "unknown");
                     String matchCount = result.getOrDefault("match_count", "0");
-                    JOptionPane.showMessageDialog(null,
+                    JOptionPane.showMessageDialog(suiteFrame(),
                             host + " is " + verdict.replace('_', ' ') + "\n(" + matchCount + " matching scope rule(s))",
                             "Lorikeet Scope Check", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
                     api.logging().logToError("Scope check error: " + message);
-                    JOptionPane.showMessageDialog(null, "Scope check failed: " + message,
+                    JOptionPane.showMessageDialog(suiteFrame(), "Scope check failed: " + message,
                             "Lorikeet Scope Check", JOptionPane.ERROR_MESSAGE);
                 }
             }
@@ -136,7 +156,9 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         gbc.gridx = 0; gbc.gridy = 0;
         form.add(new JLabel("Asset URL:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1;
-        form.add(new JLabel(url), gbc);
+        JLabel urlLabel = new JLabel(truncateUrl(url, 80));
+        urlLabel.setToolTipText(url);
+        form.add(urlLabel, gbc);
 
         gbc.gridx = 0; gbc.gridy = 1; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
         form.add(new JLabel("Title:"), gbc);
@@ -158,12 +180,12 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         gbc.gridx = 1; gbc.fill = GridBagConstraints.BOTH; gbc.weighty = 1;
         form.add(new JScrollPane(descArea), gbc);
 
-        int result = JOptionPane.showConfirmDialog(null, form,
+        int result = JOptionPane.showConfirmDialog(suiteFrame(), form,
                 "Report Finding to Lorikeet", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) return;
 
         if (titleField.getText().isBlank()) {
-            JOptionPane.showMessageDialog(null, "Title is required.", "Validation", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(suiteFrame(), "Title is required.", "Validation", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
@@ -197,14 +219,14 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     Map<String, String> resp = get();
                     String id = resp.getOrDefault("finding_id", "");
                     api.logging().logToOutput("Finding pushed: ID " + id);
-                    JOptionPane.showMessageDialog(null,
+                    JOptionPane.showMessageDialog(suiteFrame(),
                             "Finding reported successfully (ID: " + id + "). It is held for human review before it reaches any client report.",
                             "Lorikeet", JOptionPane.INFORMATION_MESSAGE);
                     tab.getFindingsPanel().syncFindings();
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
                     api.logging().logToError("Push finding error: " + message);
-                    JOptionPane.showMessageDialog(null, "Failed to push finding: " + message,
+                    JOptionPane.showMessageDialog(suiteFrame(), "Failed to push finding: " + message,
                             "Lorikeet", JOptionPane.ERROR_MESSAGE);
                 }
             }
@@ -216,10 +238,18 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
      * base, showing results in a scrollable dialog.
      */
     private void searchKnowledgeBase(String defaultQuery) {
-        String query = JOptionPane.showInputDialog(null,
+        Object input = JOptionPane.showInputDialog(
+                suiteFrame(),
                 "Search the Lorikeet vulnerability knowledge base:",
-                "Search Lorikeet Knowledge Base", JOptionPane.QUESTION_MESSAGE);
-        if (query == null || query.isBlank()) return;
+                "Search Lorikeet Knowledge Base",
+                JOptionPane.QUESTION_MESSAGE,
+                null,
+                null,
+                defaultQuery != null ? defaultQuery : ""
+        );
+        if (input == null) return;
+        String query = input.toString();
+        if (query.isBlank()) return;
         final String q = query.trim();
 
         new SwingWorker<List<Map<String, String>>, Void>() {
@@ -233,7 +263,7 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                 try {
                     List<Map<String, String>> results = get();
                     if (results.isEmpty()) {
-                        JOptionPane.showMessageDialog(null, "No knowledge base entries found for \"" + q + "\".",
+                        JOptionPane.showMessageDialog(suiteFrame(), "No knowledge base entries found for \"" + q + "\".",
                                 "Lorikeet Knowledge Base", JOptionPane.INFORMATION_MESSAGE);
                         return;
                     }
@@ -261,40 +291,33 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     JScrollPane scrollPane = new JScrollPane(textArea);
                     scrollPane.setPreferredSize(new Dimension(600, 400));
 
-                    JOptionPane.showMessageDialog(null, scrollPane,
+                    JOptionPane.showMessageDialog(suiteFrame(), scrollPane,
                             "Lorikeet Knowledge Base: " + q, JOptionPane.PLAIN_MESSAGE);
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
                     api.logging().logToError("KB search error: " + message);
-                    JOptionPane.showMessageDialog(null, "Knowledge base search failed: " + message,
+                    JOptionPane.showMessageDialog(suiteFrame(), "Knowledge base search failed: " + message,
                             "Lorikeet Knowledge Base", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();
     }
 
+    private Frame suiteFrame() {
+        return api.userInterface().swingUtils().suiteFrame();
+    }
+
+    /** Truncates long URLs for compact dialog labels. */
+    private static String truncateUrl(String url, int maxLen) {
+        if (url == null || url.length() <= maxLen) {
+            return url != null ? url : "";
+        }
+        return url.substring(0, maxLen - 3) + "...";
+    }
+
     /** Unwraps a SwingWorker's ExecutionException to the underlying message. */
     private static String rootCauseMessage(Exception ex) {
         Throwable cause = ex.getCause();
         return (cause != null && cause.getMessage() != null) ? cause.getMessage() : ex.getMessage();
-    }
-
-    /** Strips scheme, path, and port from a URL string, returning just the host. */
-    private static String hostFromUrl(String url) {
-        String host = url;
-        if (host.startsWith("http://")) {
-            host = host.substring(7);
-        } else if (host.startsWith("https://")) {
-            host = host.substring(8);
-        }
-        int slashIdx = host.indexOf('/');
-        if (slashIdx != -1) {
-            host = host.substring(0, slashIdx);
-        }
-        int colonIdx = host.indexOf(':');
-        if (colonIdx != -1) {
-            host = host.substring(0, colonIdx);
-        }
-        return host;
     }
 }

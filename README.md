@@ -6,7 +6,11 @@ This extension talks to the Lorikeet Security MCP server (`/ptaas/mcp/`) -- the 
 
 ## Features
 
-- **Sync Findings** -- Pull PTaaS pentest findings into a Burp tab with severity colour coding, sortable columns, and a detail pane. Selecting a finding lazily loads its full description, attack scenario, evidence, and remediation.
+- **Sync Findings** -- Pull PTaaS pentest findings into a Burp tab with severity colour coding, sortable columns, a search/severity/status filter bar, and a detail pane. Selecting a finding lazily loads its full description, attack scenario, evidence, and remediation.
+- **Passive Correlation** -- Read-only `HttpHandler` that inspects in-scope HTTP responses (with zero extra requests) for high-signal issues (CORS wildcard with credentials, exposed `.git/HEAD`, SQL/stack trace error disclosures, missing HSTS on HTTPS) and reports deduplicated `AuditIssue` entries to Burp's SiteMap and Findings tab.
+- **Request Retest** -- Request a pentester retest directly from the Findings tab (`retest.request`).
+- **Import to SiteMap** -- Push any synced Lorikeet finding into Burp's SiteMap as a native `AuditIssue`.
+- **Export SARIF / JSON** -- Export visible findings to SARIF 2.1.0 or JSON.
 - **Push Findings** -- Right-click any request in Proxy, Repeater, Target, or Intruder to report a finding to the Lorikeet Security platform with a structured form (title, severity, CWE, description, evidence). The server scope-checks the affected asset and rejects out-of-scope targets. Findings land as `pending_review` until a human Lorikeet pentester approves them.
 - **Check Scope** -- Right-click a request to verify whether its host is within your authorised testing scope before you touch it.
 - **Search Knowledge Base** -- Right-click a request to search the OWASP ASVS/WSTG/Top10 + MITRE CWE/CAPEC knowledge base.
@@ -74,7 +78,6 @@ This extension talks to the Lorikeet Security MCP server (`/ptaas/mcp/`) -- the 
 ### Maven
 
 ```bash
-cd integrations/burp-extension
 mvn clean package
 ```
 
@@ -83,7 +86,6 @@ The JAR is produced at `target/lorikeet-burp-extension-1.0.0.jar`.
 ### Gradle
 
 ```bash
-cd integrations/burp-extension
 gradle clean build
 ```
 
@@ -93,22 +95,25 @@ The JAR is produced at `build/libs/lorikeet-burp-extension-1.0.0.jar`.
 
 ```
 src/main/java/com/lorikeet/burp/
-  LorikeetExtension.java    - Main entry point (BurpExtension)
-  LorikeetAPI.java          - JSON-RPC client for the Lorikeet Security MCP server
-  ContextMenuHandler.java   - Right-click context menu integration
+  LorikeetExtension.java          - Main entry point (BurpExtension)
+  LorikeetAPI.java                - JSON-RPC client for the Lorikeet Security MCP server
+  JsonCodec.java                  - Dependency-free JSON parser and serializer
+  SarifExporter.java              - SARIF 2.1.0 and JSON exporter
+  PassiveCorrelationHandler.java  - Read-only passive HTTP response correlation
+  ContextMenuHandler.java         - Right-click context menu integration
   ui/
-    LorikeetTab.java        - Main extension tab
-    SettingsPanel.java      - API connection settings
-    FindingsPanel.java      - Findings table and detail view
+    LorikeetTab.java              - Main extension tab
+    SettingsPanel.java            - API connection settings
+    FindingsPanel.java            - Filterable findings table, actions, and detail view
 ```
 
 ## Troubleshooting
 
 - **Connection failed**: Verify the platform URL is reachable and the MCP API key is correct and unrevoked. Check the Burp Extensions > Output tab for detailed error messages.
-- **"Missing required scope" errors**: Your token doesn't carry the scope a given action needs (e.g. `findings:write` to push a finding). Ask your account admin to reissue a token with the needed scopes.
+- **"Missing required scope" errors**: Your token doesn't carry the scope a given action needs. Ask your account admin to reissue a token with the needed scopes.
 - **No findings appearing**: Ensure your MCP token has the `findings:read` scope. Click Sync Findings to refresh.
 - **Extension not loading**: Confirm you are running Burp Suite 2023.1+ with Java 17+. Check the Errors tab in Extensions for stack traces.
 
 ## License
 
-Proprietary -- Lorikeet Security Pty Ltd. For use by authorised Lorikeet Security platform customers only.
+MIT License -- see [LICENSE](LICENSE) for details.
