@@ -69,14 +69,14 @@ public class LorikeetScanCheck implements ScanCheck {
         HttpRequest request = baseRequestResponse.request();
         HttpResponse response = baseRequestResponse.response();
         String url = request.url();
-        if (url == null || url.isBlank()) {
+        if (url == null || url.isBlank() || !api.scope().isInScope(url)) {
             return AuditResult.auditResult(List.of());
         }
 
         String path = request.pathWithoutQuery() != null ? request.pathWithoutQuery() : "/";
         List<AuditIssue> issues = new ArrayList<>();
 
-        // 1. CORS wildcard with credentials
+        // 1. CORS wildcard with credentials (browsers block credentialed ACAO: * per Fetch spec)
         String acao = response.headerValue("Access-Control-Allow-Origin");
         String acac = response.headerValue("Access-Control-Allow-Credentials");
         if ("*".equals(acao != null ? acao.trim() : "")
@@ -86,8 +86,8 @@ public class LorikeetScanCheck implements ScanCheck {
                     "The response includes both Access-Control-Allow-Origin: * and Access-Control-Allow-Credentials: true.",
                     "Avoid combining wildcard origins with Access-Control-Allow-Credentials: true. Restrict Access-Control-Allow-Origin to explicit trusted origins.",
                     url,
-                    AuditIssueSeverity.HIGH,
-                    AuditIssueConfidence.CERTAIN,
+                    AuditIssueSeverity.LOW,
+                    AuditIssueConfidence.FIRM,
                     baseRequestResponse
             ));
         }
@@ -129,19 +129,21 @@ public class LorikeetScanCheck implements ScanCheck {
                 ));
             }
 
-            // 4. Stack trace / SQL syntax error disclosure
-            Matcher errorMatcher = ERROR_PATTERN.matcher(snippet);
-            if (errorMatcher.find()) {
-                String match = errorMatcher.group();
-                issues.add(buildIssue(
-                        "Detailed Error / Stack Trace Disclosure",
-                        "The response contains a high-signal error or stack trace indicator: " + match,
-                        "Disable verbose error messages and stack traces in production responses and log details server-side.",
-                        url,
-                        AuditIssueSeverity.MEDIUM,
-                        AuditIssueConfidence.FIRM,
-                        baseRequestResponse
-                ));
+            // 4. Stack trace / SQL syntax error disclosure (skip static/binary assets)
+            if (!LorikeetAPI.isStaticOrBinaryAsset(url, response)) {
+                Matcher errorMatcher = ERROR_PATTERN.matcher(snippet);
+                if (errorMatcher.find()) {
+                    String match = errorMatcher.group();
+                    issues.add(buildIssue(
+                            "Detailed Error / Stack Trace Disclosure",
+                            "The response contains a high-signal error or stack trace indicator: " + match,
+                            "Disable verbose error messages and stack traces in production responses and log details server-side.",
+                            url,
+                            AuditIssueSeverity.MEDIUM,
+                            AuditIssueConfidence.FIRM,
+                            baseRequestResponse
+                    ));
+                }
             }
         }
 
@@ -149,12 +151,14 @@ public class LorikeetScanCheck implements ScanCheck {
     }
 
     @Override
-    public ConsolidationAction consolidateIssues(AuditIssue newIssue, AuditIssue existingIssue) {
-        if (newIssue == null || existingIssue == null) {
+    public ConsolidationAction consolidateIssues(AuditIssue existingIssue, AuditIssue newIssue) {
+        if (existingIssue == null || newIssue == null) {
             return ConsolidationAction.KEEP_BOTH;
         }
-        if (Objects.equals(newIssue.name(), existingIssue.name())
-                && Objects.equals(newIssue.baseUrl(), existingIssue.baseUrl())) {
+        if (Objects.equals(existingIssue.name(), newIssue.name())
+                && Objects.equals(
+                        LorikeetAPI.normalizeUrlWithoutQuery(existingIssue.baseUrl()),
+                        LorikeetAPI.normalizeUrlWithoutQuery(newIssue.baseUrl()))) {
             return ConsolidationAction.KEEP_EXISTING;
         }
         return ConsolidationAction.KEEP_BOTH;

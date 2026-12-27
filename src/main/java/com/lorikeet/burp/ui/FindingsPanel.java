@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class FindingsPanel {
 
     private static final String[] COLUMN_NAMES = {"ID", "Title", "Severity", "Status", "Affected Asset", "CWE"};
-    private static final String[] STORE_OPTIONS = {"All Stores", "Lory Engagements", "Pentest"};
+    private static final String[] PROJECT_OPTIONS = {"All Projects", "Lory Engagements", "Pentest", "Incidents"};
     private static final String EMPTY_DETAIL_TEXT =
             "Select a finding above to inspect its full description, evidence, and remediation.\n\n"
                     + "Use \"Pull Burp Issues\" to import Burp Scanner issues, \"Pull Talon\" to sync remote findings, "
@@ -66,7 +66,7 @@ public class FindingsPanel {
     private final JTextArea detailArea;
     private final JLabel countLabel;
     private final JLabel roleLabel;
-    private final JComboBox<String> storeCombo;
+    private final JComboBox<String> projectCombo;
     private final JButton pullBurpButton;
     private final JButton pushTalonButton;
     private final JButton pullButton;
@@ -136,10 +136,11 @@ public class FindingsPanel {
         JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         filterBar.setOpaque(false);
 
-        filterBar.add(new JLabel("Store:"));
-        storeCombo = new JComboBox<>(STORE_OPTIONS);
-        storeCombo.setToolTipText("Filter Talon findings by store");
-        filterBar.add(storeCombo);
+        filterBar.add(new JLabel("Project:"));
+        projectCombo = new JComboBox<>(PROJECT_OPTIONS);
+        projectCombo.setToolTipText("Filter Talon findings by project type");
+        projectCombo.addActionListener(e -> applyFilters());
+        filterBar.add(projectCombo);
 
         pullButton = new JButton("Pull Talon");
         pullButton.setToolTipText("Pull existing findings from Lorikeet Talon (findings.search)");
@@ -354,10 +355,10 @@ public class FindingsPanel {
             if (title.startsWith("[Lory")
                     || rawDetail.contains("LorikeetScanCheck")
                     || rawDetail.contains("<!-- lorikeet-extension -->")
-                    || title.equals("CORS Wildcard with Credentials")
+                    || title.equals("CORS Misconfiguration: Wildcard Origin with Credentials")
                     || title.equals("Missing Strict-Transport-Security Header")
-                    || title.equals("Exposed .git/HEAD")
-                    || title.equals("Potential SQL / Stack Trace Error Disclosure")) {
+                    || title.equals("Exposed Git Repository (.git/HEAD)")
+                    || title.equals("Detailed Error / Stack Trace Disclosure")) {
                 continue;
             }
             String key = title + "|" + asset;
@@ -414,7 +415,7 @@ public class FindingsPanel {
         pullButton.setEnabled(false);
         countLabel.setText("Pulling...");
 
-        String selectedStore = (String) storeCombo.getSelectedItem();
+        String selectedStore = (String) projectCombo.getSelectedItem();
 
         new SwingWorker<List<Map<String, String>>, Void>() {
             @Override
@@ -537,7 +538,7 @@ public class FindingsPanel {
         String title = finding.getOrDefault("title", "Lorikeet Finding");
         String asset = finding.getOrDefault("affected_asset", "");
         AuditIssueSeverity severity = mapSeverity(finding.getOrDefault("severity", ""));
-        AuditIssueConfidence confidence = mapConfidence(finding.getOrDefault("confidence", ""));
+        AuditIssueConfidence confidence = mapConfidence(finding.getOrDefault("confidence", ""), finding);
         String detail = "<p>" + escapeHtml(finding.getOrDefault("description", title)) + "</p><!-- lorikeet-extension -->";
         String remediation = "<p>" + escapeHtml(finding.getOrDefault("remediation", "")) + "</p>";
         List<HttpRequestResponse> reqResList = (evidence != null && evidence.length > 0 && evidence[0] != null)
@@ -649,6 +650,9 @@ public class FindingsPanel {
             if (url == null || url.isBlank() || !api.scope().isInScope(url)) {
                 continue;
             }
+            if (LorikeetAPI.isStaticOrBinaryAsset(url, item.response())) {
+                continue;
+            }
             String host = (req.httpService() != null && req.httpService().host() != null)
                     ? req.httpService().host().toLowerCase(Locale.ROOT)
                     : "";
@@ -696,7 +700,7 @@ public class FindingsPanel {
                             }
                             discovered.add(f);
                             if (!f.getOrDefault("affected_asset", "").isBlank()) {
-                                api.siteMap().add(toAuditIssue(f, reqRes));
+                                LorikeetAPI.addAuditIssueIfAbsent(api, toAuditIssue(f, reqRes));
                             }
                         }
                     } catch (Exception ex) {
@@ -785,10 +789,28 @@ public class FindingsPanel {
         String search = searchField.getText() != null ? searchField.getText().trim().toLowerCase(Locale.ROOT) : "";
         String sev = (String) severityFilter.getSelectedItem();
         String status = (String) statusFilter.getSelectedItem();
+        String selectedProject = (String) projectCombo.getSelectedItem();
+        String normProject = LorikeetAPI.normalizeStore(selectedProject);
+        boolean filterProject = !normProject.isBlank() && !"all".equals(normProject);
 
         RowFilter<DefaultTableModel, Integer> filter = new RowFilter<>() {
             @Override
             public boolean include(Entry<? extends DefaultTableModel, ? extends Integer> entry) {
+                if (filterProject) {
+                    int modelIdx = entry.getIdentifier();
+                    if (modelIdx >= 0 && modelIdx < findings.size()) {
+                        Map<String, String> row = findings.get(modelIdx);
+                        String rawRowStore = !row.getOrDefault("store", "").isBlank()
+                                ? row.get("store")
+                                : !row.getOrDefault("source", "").isBlank()
+                                ? row.get("source")
+                                : row.getOrDefault("project_type", "");
+                        String rowStore = LorikeetAPI.normalizeStore(rawRowStore);
+                        if (!normProject.equalsIgnoreCase(rowStore)) {
+                            return false;
+                        }
+                    }
+                }
                 if (sev != null && !"All".equalsIgnoreCase(sev)) {
                     String rowSev = entry.getStringValue(2);
                     if (!sev.equalsIgnoreCase(rowSev)) {
@@ -945,7 +967,9 @@ public class FindingsPanel {
         try {
             LorikeetAPI.HostPort hp = LorikeetAPI.parseHostPort(asset);
             String path = extractPathAndQuery(asset);
-            String rawRequest = "GET " + path + " HTTP/1.1\r\nHost: " + hp.host() + "\r\n\r\n";
+            boolean nonDefaultPort = (hp.https() && hp.port() != 443) || (!hp.https() && hp.port() != 80);
+            String hostHeader = nonDefaultPort ? hp.host() + ":" + hp.port() : hp.host();
+            String rawRequest = "GET " + path + " HTTP/1.1\r\nHost: " + hostHeader + "\r\n\r\n";
             HttpRequest httpRequest = HttpRequest.httpRequest(
                     HttpService.httpService(hp.host(), hp.port(), hp.https()),
                     rawRequest
@@ -1345,7 +1369,7 @@ public class FindingsPanel {
                 continue;
             }
             lastTitle = selected.getOrDefault("title", "Lorikeet Finding");
-            api.siteMap().add(toAuditIssue(selected));
+            LorikeetAPI.addAuditIssueIfAbsent(api, toAuditIssue(selected));
             imported++;
         }
 
@@ -1474,15 +1498,24 @@ public class FindingsPanel {
         };
     }
 
-    private static AuditIssueConfidence mapConfidence(String confidence) {
-        if (confidence == null) {
-            return AuditIssueConfidence.TENTATIVE;
+    private static AuditIssueConfidence mapConfidence(String confidence, Map<String, String> finding) {
+        if (confidence != null && !confidence.isBlank()) {
+            return switch (confidence.trim().toLowerCase(Locale.ROOT)) {
+                case "high", "certain" -> AuditIssueConfidence.CERTAIN;
+                case "medium", "firm" -> AuditIssueConfidence.FIRM;
+                case "low", "tentative" -> AuditIssueConfidence.TENTATIVE;
+                default -> AuditIssueConfidence.TENTATIVE;
+            };
         }
-        return switch (confidence.trim().toLowerCase(Locale.ROOT)) {
-            case "high", "certain" -> AuditIssueConfidence.CERTAIN;
-            case "medium", "firm" -> AuditIssueConfidence.FIRM;
-            default -> AuditIssueConfidence.TENTATIVE;
-        };
+        String status = finding != null ? finding.getOrDefault("status", "").trim().toLowerCase(Locale.ROOT) : "";
+        String id = finding != null ? finding.getOrDefault("id", "").trim() : "";
+        String store = finding != null ? finding.getOrDefault("store", "").trim() : "";
+        boolean isAi = "ai_scan".equals(status) || id.startsWith("LORY-AI-");
+        boolean isConfirmedTalon = !isAi && (!store.isBlank() || (!id.isBlank() && !id.startsWith("BURP-") && !id.startsWith("P-")));
+        if (isConfirmedTalon && !"pending_review".equals(status)) {
+            return AuditIssueConfidence.FIRM;
+        }
+        return AuditIssueConfidence.TENTATIVE;
     }
 
     private static String escapeHtml(String s) {

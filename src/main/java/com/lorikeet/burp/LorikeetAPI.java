@@ -1,8 +1,10 @@
 package com.lorikeet.burp;
 
 import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.http.message.MimeType;
 import burp.api.montoya.logging.Logging;
 import burp.api.montoya.persistence.Preferences;
+import burp.api.montoya.scanner.audit.issues.AuditIssue;
 
 import java.io.IOException;
 import java.net.URI;
@@ -15,6 +17,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -947,12 +951,124 @@ public class LorikeetAPI {
         return base + "/ptaas/mcp/";
     }
 
-    private static String normalizeStore(String store) {
+    private static final Set<String> STATIC_EXTENSIONS = Set.of(
+            ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+            ".ico", ".woff", ".woff2", ".ttf", ".eot", ".map", ".webp", ".pdf"
+    );
+
+    private static final Set<MimeType> BINARY_MIME_TYPES = Set.of(
+            MimeType.IMAGE_UNKNOWN,
+            MimeType.IMAGE_JPEG,
+            MimeType.IMAGE_GIF,
+            MimeType.IMAGE_PNG,
+            MimeType.IMAGE_BMP,
+            MimeType.IMAGE_TIFF,
+            MimeType.IMAGE_SVG_XML,
+            MimeType.SOUND,
+            MimeType.VIDEO,
+            MimeType.APPLICATION_FLASH,
+            MimeType.FONT_WOFF,
+            MimeType.FONT_WOFF2
+    );
+
+    /**
+     * Returns {@code true} if the URL or response represents a static asset,
+     * binary/non-text MIME type, or empty-body 204/304 response.
+     */
+    public static boolean isStaticOrBinaryAsset(
+            String url,
+            burp.api.montoya.http.message.responses.HttpResponse resp) {
+        if (url != null && !url.isBlank()) {
+            String base = normalizeUrlWithoutQuery(url).toLowerCase(Locale.ROOT);
+            for (String ext : STATIC_EXTENSIONS) {
+                if (base.endsWith(ext)) {
+                    return true;
+                }
+            }
+        }
+        if (resp == null) {
+            return false;
+        }
+        short status = resp.statusCode();
+        if (status == 204 || status == 304) {
+            return true;
+        }
+        MimeType stated = resp.statedMimeType();
+        MimeType inferred = resp.inferredMimeType();
+        if ((stated != null && BINARY_MIME_TYPES.contains(stated))
+                || (inferred != null && BINARY_MIME_TYPES.contains(inferred))) {
+            return true;
+        }
+        String contentType = resp.headerValue("Content-Type");
+        if (contentType != null) {
+            String ct = contentType.trim().toLowerCase(Locale.ROOT);
+            if (ct.startsWith("image/")
+                    || ct.startsWith("font/")
+                    || ct.startsWith("audio/")
+                    || ct.startsWith("video/")
+                    || ct.startsWith("application/octet-stream")
+                    || ct.startsWith("application/pdf")
+                    || ct.startsWith("application/font-")
+                    || ct.startsWith("application/x-font-")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Strips query string and fragment from a URL for issue deduplication and extension checks.
+     */
+    public static String normalizeUrlWithoutQuery(String url) {
+        if (url == null) {
+            return "";
+        }
+        String trimmed = url.trim();
+        int qIdx = trimmed.indexOf('?');
+        int hashIdx = trimmed.indexOf('#');
+        int cut = -1;
+        if (qIdx >= 0 && hashIdx >= 0) {
+            cut = Math.min(qIdx, hashIdx);
+        } else if (qIdx >= 0) {
+            cut = qIdx;
+        } else if (hashIdx >= 0) {
+            cut = hashIdx;
+        }
+        return cut >= 0 ? trimmed.substring(0, cut) : trimmed;
+    }
+
+    /**
+     * Adds an {@link AuditIssue} to Burp's SiteMap only if no existing issue
+     * has the same name and normalized URL (ignoring query parameters).
+     */
+    public static void addAuditIssueIfAbsent(MontoyaApi api, AuditIssue issue) {
+        if (api == null || issue == null) {
+            return;
+        }
+        String targetName = issue.name() != null ? issue.name() : "";
+        String targetUrl = normalizeUrlWithoutQuery(issue.baseUrl());
+        List<AuditIssue> existingIssues = api.siteMap().issues();
+        if (existingIssues != null) {
+            for (AuditIssue existing : existingIssues) {
+                if (existing == null) {
+                    continue;
+                }
+                String existingName = existing.name() != null ? existing.name() : "";
+                String existingUrl = normalizeUrlWithoutQuery(existing.baseUrl());
+                if (Objects.equals(targetName, existingName) && Objects.equals(targetUrl, existingUrl)) {
+                    return;
+                }
+            }
+        }
+        api.siteMap().add(issue);
+    }
+
+    public static String normalizeStore(String store) {
         if (store == null || store.isBlank()) {
             return "";
         }
         return switch (store.trim().toLowerCase(Locale.ROOT)) {
-            case "all", "all stores" -> "all";
+            case "all", "all stores", "all projects" -> "all";
             case "lory", "lory engagements", "engagement" -> "engagement";
             case "pentest" -> "pentest";
             case "incident", "incidents" -> "incident";
@@ -1120,6 +1236,7 @@ public class LorikeetAPI {
         private final String notes;
         private final String category;
         private final String severity;
+        private final String confidence;
         private final String status;
         private final String affectedAsset;
         private final String cweId;
@@ -1146,7 +1263,7 @@ public class LorikeetAPI {
                 String discoveredAt,
                 String resolvedAt) {
             this(id, "", "", projectId, title, description, attackScenario, remediation,
-                    notes, category, severity, status, affectedAsset, cweId, cvssScore,
+                    notes, category, severity, "", status, affectedAsset, cweId, cvssScore,
                     evidence, discoveredAt, resolvedAt);
         }
 
@@ -1169,6 +1286,31 @@ public class LorikeetAPI {
                 String evidence,
                 String discoveredAt,
                 String resolvedAt) {
+            this(id, ref, store, projectId, title, description, attackScenario, remediation,
+                    notes, category, severity, "", status, affectedAsset, cweId, cvssScore,
+                    evidence, discoveredAt, resolvedAt);
+        }
+
+        public Finding(
+                String id,
+                String ref,
+                String store,
+                String projectId,
+                String title,
+                String description,
+                String attackScenario,
+                String remediation,
+                String notes,
+                String category,
+                String severity,
+                String confidence,
+                String status,
+                String affectedAsset,
+                String cweId,
+                String cvssScore,
+                String evidence,
+                String discoveredAt,
+                String resolvedAt) {
             this.id = nonNull(id);
             this.ref = nonNull(ref);
             this.store = nonNull(store);
@@ -1180,6 +1322,7 @@ public class LorikeetAPI {
             this.notes = nonNull(notes);
             this.category = nonNull(category);
             this.severity = nonNull(severity);
+            this.confidence = nonNull(confidence);
             this.status = nonNull(status);
             this.affectedAsset = nonNull(affectedAsset);
             this.cweId = nonNull(cweId);
@@ -1191,7 +1334,7 @@ public class LorikeetAPI {
 
         public static Finding fromMap(Map<String, ?> map) {
             if (map == null) {
-                return new Finding("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
+                return new Finding("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
             }
             String ref = JsonCodec.asString(map.get("ref"));
             String id = firstNonBlank(ref, JsonCodec.asString(map.get("id")));
@@ -1226,6 +1369,7 @@ public class LorikeetAPI {
                     JsonCodec.asString(map.get("notes")),
                     JsonCodec.asString(map.get("category")),
                     JsonCodec.asString(map.get("severity")),
+                    JsonCodec.asString(map.get("confidence")),
                     JsonCodec.asString(map.get("status")),
                     affectedAsset,
                     firstNonBlank(JsonCodec.asString(map.get("cwe_id")), JsonCodec.asString(map.get("cwe"))),
@@ -1250,6 +1394,7 @@ public class LorikeetAPI {
             map.put("notes", notes);
             map.put("category", category);
             map.put("severity", severity);
+            map.put("confidence", confidence);
             map.put("status", status);
             map.put("affected_asset", affectedAsset);
             map.put("cwe_id", cweId);
@@ -1271,6 +1416,7 @@ public class LorikeetAPI {
         public String getNotes() { return notes; }
         public String getCategory() { return category; }
         public String getSeverity() { return severity; }
+        public String getConfidence() { return confidence; }
         public String getStatus() { return status; }
         public String getAffectedAsset() { return affectedAsset; }
         public String getCweId() { return cweId; }

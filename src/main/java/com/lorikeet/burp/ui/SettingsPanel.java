@@ -136,10 +136,17 @@ public class SettingsPanel {
     private void saveSettings() {
         String url = urlField.getText().trim();
         String key = new String(keyField.getPassword()).trim();
-        lorikeetApi.saveSettings(url, key);
-        statusLabel.setForeground(new Color(0x4C, 0xAF, 0x50));
-        statusLabel.setText("Settings saved.");
-        api.logging().logToOutput("Settings saved. API URL: " + url);
+        try {
+            lorikeetApi.saveSettings(url, key);
+            statusLabel.setForeground(new Color(0x4C, 0xAF, 0x50));
+            statusLabel.setText("Settings saved.");
+            api.logging().logToOutput("Settings saved. API URL: " + url);
+        } catch (LorikeetAPI.LorikeetApiException ex) {
+            statusLabel.setForeground(new Color(0xF4, 0x43, 0x36));
+            statusLabel.setText("Invalid settings: " + ex.getMessage());
+            JOptionPane.showMessageDialog(panel, ex.getMessage(),
+                    "Invalid Settings", JOptionPane.ERROR_MESSAGE);
+        }
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.lorikeet.burp;
 
 import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.core.ToolType;
 import burp.api.montoya.http.handler.HttpHandler;
 import burp.api.montoya.http.handler.HttpRequestToBeSent;
 import burp.api.montoya.http.handler.HttpResponseReceived;
@@ -69,6 +70,11 @@ public class PassiveCorrelationHandler implements HttpHandler {
 
     @Override
     public ResponseReceivedAction handleHttpResponseReceived(HttpResponseReceived responseReceived) {
+        if (responseReceived.toolSource() == null
+                || !responseReceived.toolSource().isFromTool(ToolType.PROXY, ToolType.TARGET, ToolType.REPEATER)) {
+            return ResponseReceivedAction.continueWith(responseReceived);
+        }
+
         HttpRequest request = responseReceived.initiatingRequest();
         if (request == null) {
             return ResponseReceivedAction.continueWith(responseReceived);
@@ -83,7 +89,7 @@ public class PassiveCorrelationHandler implements HttpHandler {
         String path = request.pathWithoutQuery() != null ? request.pathWithoutQuery() : "/";
         HttpRequestResponse reqRes = HttpRequestResponse.httpRequestResponse(request, responseReceived);
 
-        // 1. CORS wildcard with credentials
+        // 1. CORS wildcard with credentials (browsers block credentialed ACAO: * per Fetch spec)
         String acao = responseReceived.headerValue("Access-Control-Allow-Origin");
         String acac = responseReceived.headerValue("Access-Control-Allow-Credentials");
         if ("*".equals(acao != null ? acao.trim() : "")
@@ -94,19 +100,20 @@ public class PassiveCorrelationHandler implements HttpHandler {
                     "The response includes both Access-Control-Allow-Origin: * and Access-Control-Allow-Credentials: true.",
                     "Avoid combining wildcard origins with Access-Control-Allow-Credentials: true. Restrict Access-Control-Allow-Origin to explicit trusted origins.",
                     url,
-                    AuditIssueSeverity.HIGH,
-                    AuditIssueConfidence.CERTAIN,
+                    AuditIssueSeverity.LOW,
+                    AuditIssueConfidence.FIRM,
                     "CWE-942",
                     reqRes
             );
         }
 
-        // 2. Missing Strict-Transport-Security on HTTPS
+        // 2. Missing Strict-Transport-Security on HTTPS (deduplicated per host:port)
         if (request.httpService() != null
                 && request.httpService().secure()
                 && !responseReceived.hasHeader("Strict-Transport-Security")) {
+            int port = request.httpService().port();
             reportIssue(
-                    host, path, "MISSING_HSTS",
+                    host + ":" + port, "", "MISSING_HSTS",
                     "Missing Strict-Transport-Security Header",
                     "The HTTPS response does not include a Strict-Transport-Security (HSTS) header.",
                     "Add a Strict-Transport-Security header (e.g., max-age=31536000; includeSubDomains).",
@@ -142,21 +149,23 @@ public class PassiveCorrelationHandler implements HttpHandler {
                 );
             }
 
-            // 4. Stack trace / SQL syntax error disclosure
-            Matcher errorMatcher = ERROR_PATTERN.matcher(snippet);
-            if (errorMatcher.find()) {
-                String match = errorMatcher.group();
-                reportIssue(
-                        host, path, "ERROR_DISCLOSURE",
-                        "Detailed Error / Stack Trace Disclosure",
-                        "The response contains a high-signal error or stack trace indicator: " + match,
-                        "Disable verbose error messages and stack traces in production responses and log details server-side.",
-                        url,
-                        AuditIssueSeverity.MEDIUM,
-                        AuditIssueConfidence.FIRM,
-                        "CWE-209",
-                        reqRes
-                );
+            // 4. Stack trace / SQL syntax error disclosure (skip static/binary assets)
+            if (!LorikeetAPI.isStaticOrBinaryAsset(url, responseReceived)) {
+                Matcher errorMatcher = ERROR_PATTERN.matcher(snippet);
+                if (errorMatcher.find()) {
+                    String match = errorMatcher.group();
+                    reportIssue(
+                            host, path, "ERROR_DISCLOSURE",
+                            "Detailed Error / Stack Trace Disclosure",
+                            "The response contains a high-signal error or stack trace indicator: " + match,
+                            "Disable verbose error messages and stack traces in production responses and log details server-side.",
+                            url,
+                            AuditIssueSeverity.MEDIUM,
+                            AuditIssueConfidence.FIRM,
+                            "CWE-209",
+                            reqRes
+                    );
+                }
             }
         }
 

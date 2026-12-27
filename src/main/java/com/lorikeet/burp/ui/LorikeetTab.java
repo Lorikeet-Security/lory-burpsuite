@@ -54,7 +54,7 @@ public class LorikeetTab {
         // Header
         JPanel header = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 6));
         header.setOpaque(false);
-        JLabel titleLabel = new JLabel("Lorikeet Security  |  Lory Burp Suite Integration");
+        JLabel titleLabel = new JLabel("Lory  |  Lorikeet Security Integration");
         titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 14f));
         header.add(titleLabel);
         rootPanel.add(header, BorderLayout.NORTH);

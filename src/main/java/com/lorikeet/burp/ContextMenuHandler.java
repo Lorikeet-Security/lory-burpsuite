@@ -392,6 +392,19 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
     private void scanWithLoryAi(HttpRequestResponse reqRes) {
         HttpRequest request = reqRes.request();
         String url = request.url();
+        if (url == null || url.isBlank() || !api.scope().isInScope(url)) {
+            JOptionPane.showMessageDialog(suiteFrame(),
+                    "Target URL is not in Burp Suite Scope.\nAdd it to Target > Scope before scanning with Lory AI.",
+                    "Scan with Lory AI", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        if (LorikeetAPI.isStaticOrBinaryAsset(url, reqRes.response())) {
+            JOptionPane.showMessageDialog(suiteFrame(),
+                    "Skipping static/binary or empty (204/304) response:\n" + truncateUrl(url, 80),
+                    "Scan with Lory AI", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
         String rawResponse = reqRes.response() != null ? reqRes.response().toString() : null;
         String traffic = LorikeetAPI.formatHttpTraffic(request.toString(), rawResponse);
 
@@ -405,7 +418,14 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
             protected void done() {
                 try {
                     List<Map<String, String>> found = get();
-                    if (found.isEmpty()) {
+                    List<Map<String, String>> filtered = new ArrayList<>();
+                    for (Map<String, String> f : found) {
+                        if (!"low".equalsIgnoreCase(f.getOrDefault("confidence", "").trim())) {
+                            filtered.add(f);
+                        }
+                    }
+
+                    if (filtered.isEmpty()) {
                         JOptionPane.showMessageDialog(suiteFrame(),
                                 "Lory AI scan completed for " + truncateUrl(url, 80) + ".\nNo vulnerabilities detected.",
                                 "Scan with Lory AI", JOptionPane.INFORMATION_MESSAGE);
@@ -413,18 +433,18 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     }
 
                     if (findingsPanel != null) {
-                        findingsPanel.addFindings(found);
+                        findingsPanel.addFindings(filtered);
                     }
-                    for (Map<String, String> f : found) {
+                    for (Map<String, String> f : filtered) {
                         if (!f.getOrDefault("affected_asset", "").isBlank()) {
-                            api.siteMap().add(FindingsPanel.toAuditIssue(f, reqRes));
+                            LorikeetAPI.addAuditIssueIfAbsent(api, FindingsPanel.toAuditIssue(f, reqRes));
                         }
                     }
 
                     StringBuilder summary = new StringBuilder();
-                    summary.append("Lory AI found ").append(found.size())
+                    summary.append("Lory AI found ").append(filtered.size())
                            .append(" issue(s) for ").append(truncateUrl(url, 80)).append(":\n\n");
-                    for (Map<String, String> f : found) {
+                    for (Map<String, String> f : filtered) {
                         summary.append("• [").append(f.getOrDefault("severity", "info").toUpperCase())
                                .append("] ").append(f.getOrDefault("title", "Finding")).append("\n");
                     }
