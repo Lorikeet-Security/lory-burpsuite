@@ -6,6 +6,7 @@ import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.ui.contextmenu.ContextMenuEvent;
 import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
 
+import com.lorikeet.burp.ui.FindingsPanel;
 import com.lorikeet.burp.ui.LorikeetTab;
 
 import javax.swing.*;
@@ -24,6 +25,7 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
     private final MontoyaApi api;
     private final LorikeetAPI lorikeetApi;
     private final LorikeetTab tab;
+    private final FindingsPanel findingsPanel;
 
     /**
      * @param api         Montoya API reference
@@ -31,9 +33,20 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
      * @param tab         main extension tab (for refreshing findings)
      */
     public ContextMenuHandler(MontoyaApi api, LorikeetAPI lorikeetApi, LorikeetTab tab) {
+        this(api, lorikeetApi, tab, tab != null ? tab.getFindingsPanel() : null);
+    }
+
+    /**
+     * @param api           Montoya API reference
+     * @param lorikeetApi   Lorikeet API client
+     * @param tab           main extension tab
+     * @param findingsPanel findings panel to receive AI scan results (may be null)
+     */
+    public ContextMenuHandler(MontoyaApi api, LorikeetAPI lorikeetApi, LorikeetTab tab, FindingsPanel findingsPanel) {
         this.api = api;
         this.lorikeetApi = lorikeetApi;
         this.tab = tab;
+        this.findingsPanel = findingsPanel;
     }
 
     /**
@@ -84,6 +97,19 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
             reportFinding(reqRes);
         });
         items.add(reportItem);
+
+        // -- Scan with Lory AI --
+        JMenuItem scanItem = new JMenuItem("Scan with Lory AI");
+        scanItem.addActionListener(e -> {
+            HttpRequestResponse reqRes = selectedMessages.get(0);
+            if (reqRes.request() == null) {
+                JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
+                        "Scan with Lory AI", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            scanWithLoryAi(reqRes);
+        });
+        items.add(scanItem);
 
         // -- Search Lorikeet KB --
         JMenuItem kbItem = new JMenuItem("Search Lorikeet Knowledge Base");
@@ -298,6 +324,62 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     api.logging().logToError("KB search error: " + message);
                     JOptionPane.showMessageDialog(suiteFrame(), "Knowledge base search failed: " + message,
                             "Lorikeet Knowledge Base", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
+    /**
+     * Formats the selected request/response (truncated to 48 KB), submits it to
+     * {@code lory.scan}, adds any discovered findings to {@link FindingsPanel}
+     * and Burp SiteMap, and shows a summary dialog.
+     */
+    private void scanWithLoryAi(HttpRequestResponse reqRes) {
+        HttpRequest request = reqRes.request();
+        String url = request.url();
+        String rawResponse = reqRes.response() != null ? reqRes.response().toString() : null;
+        String traffic = LorikeetAPI.formatHttpTraffic(request.toString(), rawResponse);
+
+        new SwingWorker<List<Map<String, String>>, Void>() {
+            @Override
+            protected List<Map<String, String>> doInBackground() {
+                return lorikeetApi.scanWithLory(url, traffic);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<Map<String, String>> found = get();
+                    if (found.isEmpty()) {
+                        JOptionPane.showMessageDialog(suiteFrame(),
+                                "Lory AI scan completed for " + truncateUrl(url, 80) + ".\nNo vulnerabilities detected.",
+                                "Scan with Lory AI", JOptionPane.INFORMATION_MESSAGE);
+                        return;
+                    }
+
+                    if (findingsPanel != null) {
+                        findingsPanel.addFindings(found);
+                    }
+                    for (Map<String, String> f : found) {
+                        if (!f.getOrDefault("affected_asset", "").isBlank()) {
+                            api.siteMap().add(FindingsPanel.toAuditIssue(f, reqRes));
+                        }
+                    }
+
+                    StringBuilder summary = new StringBuilder();
+                    summary.append("Lory AI found ").append(found.size())
+                           .append(" issue(s) for ").append(truncateUrl(url, 80)).append(":\n\n");
+                    for (Map<String, String> f : found) {
+                        summary.append("• [").append(f.getOrDefault("severity", "info").toUpperCase())
+                               .append("] ").append(f.getOrDefault("title", "Finding")).append("\n");
+                    }
+                    JOptionPane.showMessageDialog(suiteFrame(), summary.toString(),
+                            "Scan with Lory AI", JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception ex) {
+                    String message = rootCauseMessage(ex);
+                    api.logging().logToError("Lory AI scan error: " + message);
+                    JOptionPane.showMessageDialog(suiteFrame(), "Lory AI scan failed: " + message,
+                            "Scan with Lory AI", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();

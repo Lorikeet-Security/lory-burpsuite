@@ -36,10 +36,13 @@ public class LorikeetAPI {
     private static final String PREF_API_KEY = "lorikeet.api_key";
     private static final String DEFAULT_API_URL = "https://lorikeetsecurity.com";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration LORY_REVIEW_TIMEOUT = Duration.ofSeconds(60);
     private static final AtomicLong REQUEST_ID = new AtomicLong(1);
 
     static final int MAX_AFFECTED_ASSET_LENGTH = 255;
     static final int MAX_EVIDENCE_LENGTH = 12_000;
+    static final int MAX_LORY_CODE_LENGTH = 48_000;
+    public static final int MAX_SCAN_TRAFFIC_LENGTH = 48 * 1024;
 
     private final MontoyaApi burpApi;
     private final Logging logging;
@@ -228,18 +231,86 @@ public class LorikeetAPI {
     }
 
     /**
-     * Lists PTaaS pentest findings for the authenticated company (findings.list).
-     * Returns at most 50 summary rows -- use {@link #getFinding(int)} for the
+     * Searches findings across stores for the authenticated company (findings.search).
+     * Returns at most 50 summary rows -- use {@link #getFinding(String)} for the
      * full body of a specific finding.
      */
     public List<Map<String, String>> getFindings() {
-        String[] fields = {"id", "project_id", "title", "severity", "status",
-                "affected_asset", "category", "cwe_id", "cvss_score", "discovered_at"};
-        return callToolForObjectArray("findings.list", Map.of(), fields);
+        return getFindings(null, null, null, null, 50);
     }
 
     /**
-     * Searches PTaaS pentest findings using an optional query string (findings.list).
+     * Searches findings across Lorikeet stores ({@code pentest}, {@code engagement},
+     * {@code incident}) using {@code findings.search}.
+     *
+     * @param store    optional store filter ({@code pentest}, {@code engagement}, {@code incident})
+     * @param severity optional severity filter
+     * @param status   optional status filter
+     * @param query    optional search query
+     * @param limit    maximum number of findings to return (ignored if {@code <= 0})
+     * @return list of finding summary maps ({@code id}, {@code store}, {@code title},
+     * {@code severity}, {@code status}, {@code affected_asset}, {@code cwe})
+     */
+    public List<Map<String, String>> getFindings(String store, String severity, String status, String query, int limit) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        String normalizedStore = normalizeStore(store);
+        if (!normalizedStore.isBlank() && !"all".equals(normalizedStore)) {
+            args.put("store", normalizedStore);
+        }
+        if (severity != null && !severity.isBlank()) {
+            args.put("severity", severity.trim());
+        }
+        if (status != null && !status.isBlank()) {
+            args.put("status", status.trim());
+        }
+        if (query != null && !query.isBlank()) {
+            args.put("q", query.trim());
+        }
+        if (limit > 0) {
+            args.put("limit", limit);
+        }
+
+        String text = callTool("findings.search", args);
+        List<Map<String, Object>> rows = extractObjectList(text);
+        List<Map<String, String>> results = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            Map<String, String> item = new LinkedHashMap<>();
+            String ref = firstNonBlank(JsonCodec.asString(row.get("ref")), JsonCodec.asString(row.get("id")));
+            String cwe = firstNonBlank(JsonCodec.asString(row.get("cwe")), JsonCodec.asString(row.get("cwe_id")));
+            item.put("id", ref);
+            item.put("store", JsonCodec.asString(row.get("store")));
+            item.put("title", JsonCodec.asString(row.get("title")));
+            item.put("severity", JsonCodec.asString(row.get("severity")));
+            item.put("status", JsonCodec.asString(row.get("status")));
+            item.put("affected_asset", JsonCodec.asString(row.get("affected_asset")));
+            item.put("cwe", cwe);
+            item.put("cwe_id", cwe);
+            results.add(item);
+        }
+        return results;
+    }
+
+    /**
+     * Searches findings across Lorikeet stores using {@code findings.search}.
+     *
+     * @param store store filter, or null/blank for all
+     * @param query optional search query; may be null or blank
+     * @param limit maximum number of findings to return
+     * @return list of finding summary maps
+     */
+    public List<Map<String, String>> getFindings(String store, String query, int limit) {
+        return getFindings(store, null, null, query, limit);
+    }
+
+    /**
+     * Convenience overload of {@link #getFindings(String, String, int)} with no query and limit 100.
+     */
+    public List<Map<String, String>> getFindings(String store) {
+        return getFindings(store, null, null, null, 100);
+    }
+
+    /**
+     * Searches findings using an optional query string (findings.search).
      *
      * @param query optional search query; if null or blank, lists default findings
      * @return list of {@link Finding} models
@@ -249,7 +320,7 @@ public class LorikeetAPI {
         if (query != null && !query.isBlank()) {
             args.put("q", query.trim());
         }
-        String text = callTool("findings.list", args);
+        String text = callTool("findings.search", args);
         List<Map<String, Object>> rows = extractObjectList(text);
         List<Finding> results = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {
@@ -259,21 +330,45 @@ public class LorikeetAPI {
     }
 
     /**
-     * Fetches the full body of a single finding (findings.get).
+     * Fetches the full body of a single finding by numeric ID.
      *
      * @param id the PTaaS finding id
      */
     public Map<String, String> getFinding(int id) {
-        String[] fields = {"id", "project_id", "title", "description", "attack_scenario",
-                "remediation", "notes", "category", "severity", "status", "affected_asset",
-                "cwe_id", "cvss_score", "evidence", "discovered_at", "resolved_at"};
-        return callToolForObject("findings.get", Map.of("id", id), fields);
+        return getFinding(String.valueOf(id));
     }
 
     /**
-     * Fetches the full body of a single finding as a {@link Finding} model (findings.get).
+     * Fetches the full body of a single finding by {@code ref} (e.g. {@code engagement-12},
+     * {@code pentest-45}) via {@code findings.detail}, falling back to {@code findings.get}
+     * if {@code ref} is purely numeric.
      *
-     * @param findingId the PTaaS finding id
+     * @param ref the finding ref or numeric id
+     * @return map of finding detail fields
+     */
+    public Map<String, String> getFinding(String ref) {
+        if (ref == null || ref.isBlank()) {
+            throw new LorikeetApiException("Finding ID must not be blank");
+        }
+        String trimmed = ref.trim();
+        String text;
+        if (isNumeric(trimmed)) {
+            text = callTool("findings.get", Map.of("id", Integer.parseInt(trimmed)));
+        } else {
+            text = callTool("findings.detail", Map.of("ref", trimmed));
+        }
+        Map<String, Object> parsed = parseJsonObjectOrEmpty(text);
+        Map<String, String> result = Finding.fromMap(parsed).toMap();
+        if (result.getOrDefault("id", "").isBlank()) {
+            result.put("id", trimmed);
+        }
+        return result;
+    }
+
+    /**
+     * Fetches the full body of a single finding as a {@link Finding} model.
+     *
+     * @param findingId the finding ref or numeric id
      * @return the {@link Finding} detail
      */
     public Finding getFindingDetail(String findingId) {
@@ -281,13 +376,12 @@ public class LorikeetAPI {
             throw new LorikeetApiException("Finding ID must not be blank");
         }
         String trimmed = findingId.trim();
-        Object idArg;
-        try {
-            idArg = Integer.parseInt(trimmed);
-        } catch (NumberFormatException e) {
-            idArg = trimmed;
+        String text;
+        if (isNumeric(trimmed)) {
+            text = callTool("findings.get", Map.of("id", Integer.parseInt(trimmed)));
+        } else {
+            text = callTool("findings.detail", Map.of("ref", trimmed));
         }
-        String text = callTool("findings.get", Map.of("id", idArg));
         Map<String, Object> parsed = parseJsonObjectOrEmpty(text);
         return Finding.fromMap(parsed);
     }
@@ -363,6 +457,158 @@ public class LorikeetAPI {
         args.put("limit", Math.max(1, Math.min(25, limit)));
         String[] fields = {"id", "source", "source_id", "title", "severity", "category", "cwe_id", "snippet"};
         return callToolForObjectArray("kb.search", args, fields);
+    }
+
+    /**
+     * Lists affected assets aggregated from findings ({@code findings.assets}).
+     *
+     * @param limit maximum number of assets to return (ignored if {@code <= 0})
+     * @return list of asset summary maps ({@code affected_asset}, {@code findings_count},
+     * {@code high_or_above}, {@code scope})
+     */
+    public List<Map<String, String>> getAssets(int limit) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        if (limit > 0) {
+            args.put("limit", limit);
+        }
+        String[] fields = {"affected_asset", "findings_count", "high_or_above", "scope"};
+        return callToolForObjectArray("findings.assets", args, fields);
+    }
+
+    /**
+     * Submits source code or traffic to Lory AI code review via
+     * {@code POST {baseUrl}/ptaas/ajax/lory-code-review.php}.
+     *
+     * @param filename target filename or URL path
+     * @param language language hint (e.g. {@code javascript}, {@code php}, {@code python})
+     * @param code     code to review (truncated to 48,000 characters)
+     * @return list of {@link Finding} instances parsed from {@code findings[]}
+     */
+    public List<Finding> scanWithLory(String filename, String language, String code) {
+        if (this.apiKey == null || this.apiKey.isBlank()) {
+            throw new LorikeetApiException("No API token configured. Open the Settings tab and enter your lkmcp_... token.");
+        }
+        String base = validateBaseUrl(this.apiUrl);
+        URI endpoint = URI.create(base + "/ptaas/ajax/lory-code-review.php");
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("code", truncate(code, MAX_LORY_CODE_LENGTH));
+        payload.put("language", language != null ? language : "");
+        payload.put("filename", filename != null ? filename : "");
+        payload.put("start_line", 1);
+        payload.put("stream", false);
+
+        String body = JsonCodec.stringify(payload);
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(endpoint)
+                    .timeout(LORY_REVIEW_TIMEOUT)
+                    .header("Authorization", "Bearer " + this.apiKey.trim())
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "LorikeetBurpExtension/" + LorikeetExtension.VERSION)
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            String raw = response.body();
+
+            Map<String, Object> parsed = null;
+            if (raw != null && !raw.isBlank()) {
+                try {
+                    parsed = JsonCodec.parseObject(raw);
+                } catch (IllegalArgumentException ignored) {
+                    // Non-JSON error body
+                }
+            }
+
+            if (response.statusCode() == 401) {
+                throw new LorikeetApiException("Authentication failed: " + firstNonBlank(
+                        extractErrorMessage(parsed), "invalid or missing API key"));
+            }
+            if (response.statusCode() != 200) {
+                throw new LorikeetApiException(firstNonBlank(
+                        extractErrorMessage(parsed),
+                        "HTTP " + response.statusCode() + " from Lory code review"));
+            }
+            if (parsed == null) {
+                throw new LorikeetApiException("Invalid JSON response from Lory code review");
+            }
+            if (parsed.get("error") != null && !JsonCodec.asString(parsed.get("error")).isBlank()) {
+                throw new LorikeetApiException(firstNonBlank(
+                        extractErrorMessage(parsed), JsonCodec.asString(parsed.get("error"))));
+            }
+
+            Object findingsObj = parsed.get("findings");
+            if (!(findingsObj instanceof List<?> rawFindings)) {
+                return List.of();
+            }
+
+            List<Finding> results = new ArrayList<>(rawFindings.size());
+            for (Object item : rawFindings) {
+                if (item instanceof Map<?, ?> map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> row = (Map<String, Object>) map;
+                    results.add(Finding.fromMap(row));
+                }
+            }
+            return results;
+        } catch (IOException e) {
+            throw new LorikeetApiException("Connection failed: " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LorikeetApiException("Request interrupted");
+        }
+    }
+
+    /**
+     * Convenience overload that submits HTTP traffic to Lory AI review and
+     * returns normalized finding maps.
+     *
+     * @param targetUrl   the target URL being analyzed
+     * @param httpTraffic formatted HTTP request and response
+     * @return list of finding maps discovered by Lory AI
+     */
+    public List<Map<String, String>> scanWithLory(String targetUrl, String httpTraffic) {
+        List<Finding> findings = scanWithLory(targetUrl, "http", httpTraffic);
+        List<Map<String, String>> results = new ArrayList<>(findings.size());
+        int idx = 1;
+        for (Finding f : findings) {
+            Map<String, String> row = f.toMap();
+            if (row.getOrDefault("id", "").isBlank()) {
+                row.put("id", "LORY-AI-" + idx);
+            }
+            if (row.getOrDefault("affected_asset", "").isBlank() && targetUrl != null) {
+                row.put("affected_asset", targetUrl);
+            }
+            if (row.getOrDefault("status", "").isBlank()) {
+                row.put("status", "ai_scan");
+            }
+            results.add(row);
+            idx++;
+        }
+        return results;
+    }
+
+    /**
+     * Formats an HTTP request and optional response into a single text payload
+     * truncated to {@link #MAX_SCAN_TRAFFIC_LENGTH} (48 KB).
+     */
+    public static String formatHttpTraffic(String rawRequest, String rawResponse) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== REQUEST ===\n");
+        sb.append(rawRequest != null ? rawRequest : "");
+        if (rawResponse != null && !rawResponse.isBlank()) {
+            sb.append("\n\n=== RESPONSE ===\n");
+            sb.append(rawResponse);
+        }
+        String combined = sb.toString();
+        if (combined.length() <= MAX_SCAN_TRAFFIC_LENGTH) {
+            return combined;
+        }
+        String suffix = "\n... (truncated to 48 KB)";
+        int keep = Math.max(0, MAX_SCAN_TRAFFIC_LENGTH - suffix.length());
+        return combined.substring(0, keep) + suffix;
     }
 
     /**
@@ -488,6 +734,42 @@ public class LorikeetAPI {
         return base + "/ptaas/mcp/";
     }
 
+    private static String normalizeStore(String store) {
+        if (store == null || store.isBlank()) {
+            return "";
+        }
+        return switch (store.trim().toLowerCase(Locale.ROOT)) {
+            case "all", "all stores" -> "all";
+            case "lory", "lory engagements", "engagement" -> "engagement";
+            case "pentest" -> "pentest";
+            case "incident", "incidents" -> "incident";
+            default -> store.trim().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static int parseIntOrZero(String s) {
+        if (s == null || s.isBlank()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static boolean isNumeric(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isDigit(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static String firstNonBlank(String a, String b) {
         return (a != null && !a.isBlank()) ? a : b;
     }
@@ -565,9 +847,12 @@ public class LorikeetAPI {
         if (parsed instanceof List<?> list) {
             rawList = list;
         } else if (parsed instanceof Map<?, ?> map) {
-            Object data = map.get("data");
-            if (data instanceof List<?> list) {
-                rawList = list;
+            for (String key : new String[]{"data", "findings", "assets", "results", "items"}) {
+                Object candidate = map.get(key);
+                if (candidate instanceof List<?> list) {
+                    rawList = list;
+                    break;
+                }
             }
         }
         if (rawList == null) {
@@ -606,6 +891,8 @@ public class LorikeetAPI {
      */
     public static final class Finding {
         private final String id;
+        private final String ref;
+        private final String store;
         private final String projectId;
         private final String title;
         private final String description;
@@ -639,7 +926,33 @@ public class LorikeetAPI {
                 String evidence,
                 String discoveredAt,
                 String resolvedAt) {
+            this(id, "", "", projectId, title, description, attackScenario, remediation,
+                    notes, category, severity, status, affectedAsset, cweId, cvssScore,
+                    evidence, discoveredAt, resolvedAt);
+        }
+
+        public Finding(
+                String id,
+                String ref,
+                String store,
+                String projectId,
+                String title,
+                String description,
+                String attackScenario,
+                String remediation,
+                String notes,
+                String category,
+                String severity,
+                String status,
+                String affectedAsset,
+                String cweId,
+                String cvssScore,
+                String evidence,
+                String discoveredAt,
+                String resolvedAt) {
             this.id = nonNull(id);
+            this.ref = nonNull(ref);
+            this.store = nonNull(store);
             this.projectId = nonNull(projectId);
             this.title = nonNull(title);
             this.description = nonNull(description);
@@ -659,29 +972,67 @@ public class LorikeetAPI {
 
         public static Finding fromMap(Map<String, ?> map) {
             if (map == null) {
-                return new Finding("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
+                return new Finding("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
             }
+            String ref = JsonCodec.asString(map.get("ref"));
+            String id = firstNonBlank(ref, JsonCodec.asString(map.get("id")));
+            String store = JsonCodec.asString(map.get("store"));
+            if (store.isBlank() && ref.contains(":")) {
+                store = ref.substring(0, ref.indexOf(':'));
+            }
+            String affectedAsset = firstNonBlank(
+                    JsonCodec.asString(map.get("affected_asset")),
+                    firstNonBlank(JsonCodec.asString(map.get("target")), JsonCodec.asString(map.get("filename")))
+            );
             return new Finding(
-                    JsonCodec.asString(map.get("id")),
+                    id,
+                    ref,
+                    store,
                     JsonCodec.asString(map.get("project_id")),
                     JsonCodec.asString(map.get("title")),
                     JsonCodec.asString(map.get("description")),
                     JsonCodec.asString(map.get("attack_scenario")),
-                    JsonCodec.asString(map.get("remediation")),
+                    firstNonBlank(JsonCodec.asString(map.get("remediation")), JsonCodec.asString(map.get("recommendation"))),
                     JsonCodec.asString(map.get("notes")),
                     JsonCodec.asString(map.get("category")),
                     JsonCodec.asString(map.get("severity")),
                     JsonCodec.asString(map.get("status")),
-                    JsonCodec.asString(map.get("affected_asset")),
-                    JsonCodec.asString(map.get("cwe_id")),
+                    affectedAsset,
+                    firstNonBlank(JsonCodec.asString(map.get("cwe_id")), JsonCodec.asString(map.get("cwe"))),
                     JsonCodec.asString(map.get("cvss_score")),
-                    JsonCodec.asString(map.get("evidence")),
+                    firstNonBlank(JsonCodec.asString(map.get("evidence")), JsonCodec.asString(map.get("snippet"))),
                     JsonCodec.asString(map.get("discovered_at")),
                     JsonCodec.asString(map.get("resolved_at"))
             );
         }
 
+        /** Converts this finding into a string map suitable for table rows and detail views. */
+        public Map<String, String> toMap() {
+            Map<String, String> map = new LinkedHashMap<>();
+            map.put("id", id);
+            map.put("ref", ref);
+            map.put("store", store);
+            map.put("project_id", projectId);
+            map.put("title", title);
+            map.put("description", description);
+            map.put("attack_scenario", attackScenario);
+            map.put("remediation", remediation);
+            map.put("notes", notes);
+            map.put("category", category);
+            map.put("severity", severity);
+            map.put("status", status);
+            map.put("affected_asset", affectedAsset);
+            map.put("cwe_id", cweId);
+            map.put("cvss_score", cvssScore);
+            map.put("evidence", evidence);
+            map.put("discovered_at", discoveredAt);
+            map.put("resolved_at", resolvedAt);
+            return map;
+        }
+
         public String getId() { return id; }
+        public String getRef() { return ref; }
+        public String getStore() { return store; }
         public String getProjectId() { return projectId; }
         public String getTitle() { return title; }
         public String getDescription() { return description; }

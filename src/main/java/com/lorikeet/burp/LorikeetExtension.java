@@ -47,13 +47,15 @@ public class LorikeetExtension implements BurpExtension {
             api.userInterface().registerSuiteTab(EXTENSION_NAME, tab.getUiComponent());
 
             api.userInterface().registerContextMenuItemsProvider(
-                    new ContextMenuHandler(api, lorikeetApi, tab)
+                    new ContextMenuHandler(api, lorikeetApi, tab, tab.getFindingsPanel())
             );
 
             api.http().registerHttpHandler(
                     new PassiveCorrelationHandler(api, tab.getFindingsPanel())
             );
         });
+
+        api.scanner().registerScanCheck(new LorikeetScanCheck(api));
 
         // Register unload handler
         api.extension().registerUnloadingHandler(() ->

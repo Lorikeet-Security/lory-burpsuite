@@ -165,4 +165,54 @@ class LorikeetBurpTest {
         assertThrows(LorikeetAPI.LorikeetApiException.class,
                 () -> LorikeetAPI.validateBaseUrl(""));
     }
+
+    // ---------------------------------------------------------------
+    // Finding.fromMap / findings.search ref parsing & traffic formatting
+    // ---------------------------------------------------------------
+
+    @Test
+    void findingFromMapParsesSearchRefAndStore() {
+        Map<String, Object> searchRow = new LinkedHashMap<>();
+        searchRow.put("ref", "pentest:42");
+        searchRow.put("title", "IDOR on /api/orders");
+        searchRow.put("severity", "high");
+        searchRow.put("status", "open");
+        searchRow.put("target", "https://app.example.com/api/orders");
+        searchRow.put("cwe_id", "CWE-639");
+
+        LorikeetAPI.Finding finding = LorikeetAPI.Finding.fromMap(searchRow);
+        assertEquals("pentest:42", finding.getRef());
+        assertEquals("pentest:42", finding.getId());
+        assertEquals("pentest", finding.getStore());
+        assertEquals("IDOR on /api/orders", finding.getTitle());
+        assertEquals("high", finding.getSeverity());
+        assertEquals("https://app.example.com/api/orders", finding.getAffectedAsset());
+        assertEquals("CWE-639", finding.getCweId());
+
+        Map<String, String> rowMap = finding.toMap();
+        assertEquals("pentest:42", rowMap.get("ref"));
+        assertEquals("pentest", rowMap.get("store"));
+
+        // Explicit id & store take precedence over ref fallback
+        Map<String, Object> explicitRow = Map.of(
+                "id", 99,
+                "ref", "lory:99",
+                "store", "lory",
+                "title", "SQL Injection"
+        );
+        LorikeetAPI.Finding explicit = LorikeetAPI.Finding.fromMap(explicitRow);
+        assertEquals("lory:99", explicit.getId());
+        assertEquals("lory:99", explicit.getRef());
+        assertEquals("lory", explicit.getStore());
+    }
+
+    @Test
+    void formatHttpTrafficTruncatesTo48Kb() {
+        String bigRequest = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n" + "A".repeat(40_000);
+        String bigResponse = "HTTP/1.1 200 OK\r\n\r\n" + "B".repeat(20_000);
+        String formatted = LorikeetAPI.formatHttpTraffic(bigRequest, bigResponse);
+        assertTrue(formatted.length() <= LorikeetAPI.MAX_SCAN_TRAFFIC_LENGTH);
+        assertTrue(formatted.contains("=== REQUEST ==="));
+        assertTrue(formatted.endsWith("... (truncated to 48 KB)"));
+    }
 }

@@ -2,7 +2,9 @@ package com.lorikeet.burp.ui;
 
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.HttpService;
+import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.proxy.ProxyHttpRequestResponse;
 import burp.api.montoya.scanner.audit.issues.AuditIssue;
 import burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;
 import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
@@ -19,28 +21,36 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Panel that displays findings synced from the Lorikeet platform and
- * passive correlation detections.
+ * Panel that displays findings synced from the Lorikeet platform, Lory AI
+ * scans, and passive correlation detections.
  *
- * <p>Contains a filterable {@link JTable} with severity colour coding, a detail
- * pane, and action buttons for syncing, requesting retests, importing into
- * Burp SiteMap, sending to Repeater, and exporting SARIF/JSON.</p>
+ * <p>Features an engagement/scan toolbar (store selector, Pull Findings,
+ * View Assets, Scan Proxy Traffic, Export SARIF/JSON), a filter bar with live
+ * counts, a severity-coded findings table with a right-click popup menu, and
+ * a detail pane with a bottom action bar.</p>
  */
 public class FindingsPanel {
 
     private static final String[] COLUMN_NAMES = {"ID", "Title", "Severity", "Status", "Affected Asset", "CWE"};
+    private static final String[] STORE_OPTIONS = {"All Stores", "Lory Engagements", "Pentest"};
+    private static final int MAX_PROXY_SCAN_TARGETS = 10;
 
     private final JPanel panel;
     private final DefaultTableModel tableModel;
@@ -48,7 +58,10 @@ public class FindingsPanel {
     private final JTable findingsTable;
     private final JTextArea detailArea;
     private final JLabel countLabel;
-    private final JButton syncButton;
+    private final JComboBox<String> storeCombo;
+    private final JButton pullButton;
+    private final JButton viewAssetsButton;
+    private final JButton scanProxyButton;
     private final JTextField searchField;
     private final JComboBox<String> severityFilter;
     private final JComboBox<String> statusFilter;
@@ -56,11 +69,14 @@ public class FindingsPanel {
     private final MontoyaApi api;
     private final LorikeetAPI lorikeetApi;
 
-    /** Cached findings from the last sync plus any passive detections. */
+    /** Cached findings from the last pull plus any AI scan or passive detections. */
     private volatile List<Map<String, String>> findings = new ArrayList<>();
 
     /** Guards against a stale detail fetch overwriting a newer selection. */
     private final AtomicLong detailRequestSeq = new AtomicLong(0);
+
+    /** Local sequence for findings added from Lory AI scans without a server ID. */
+    private final AtomicInteger localAiSeq = new AtomicInteger(1);
 
     /**
      * Constructs the findings panel.
@@ -75,42 +91,39 @@ public class FindingsPanel {
         panel = new JPanel(new BorderLayout(0, 4));
         panel.setBorder(new EmptyBorder(8, 8, 8, 8));
 
-        // -- Top container: action toolbar + filter bar --
+        // -- Top container: engagement/scan toolbar + filter bar --
         JPanel topPanel = new JPanel(new GridLayout(2, 1, 0, 2));
         topPanel.setOpaque(false);
 
         JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         toolbar.setOpaque(false);
 
-        syncButton = new JButton("Sync Findings");
-        syncButton.addActionListener(e -> syncFindings());
-        toolbar.add(syncButton);
+        toolbar.add(new JLabel("Store:"));
+        storeCombo = new JComboBox<>(STORE_OPTIONS);
+        storeCombo.setToolTipText("Filter findings by Lorikeet store");
+        toolbar.add(storeCombo);
 
-        JButton retestButton = new JButton("Request Retest");
-        retestButton.setToolTipText("Request a retest for the selected Lorikeet finding (retest.request)");
-        retestButton.addActionListener(e -> requestRetestForSelected());
-        toolbar.add(retestButton);
+        pullButton = new JButton("Pull Findings");
+        pullButton.setToolTipText("Pull findings from Lorikeet (findings.search)");
+        pullButton.addActionListener(e -> syncFindings());
+        toolbar.add(pullButton);
 
-        JButton siteMapButton = new JButton("Import to SiteMap");
-        siteMapButton.setToolTipText("Import the selected finding into Burp SiteMap as an AuditIssue");
-        siteMapButton.addActionListener(e -> importSelectedToSiteMap());
-        toolbar.add(siteMapButton);
+        viewAssetsButton = new JButton("View Assets");
+        viewAssetsButton.setToolTipText("View scoped assets, finding counts, and scope verdicts");
+        viewAssetsButton.addActionListener(e -> viewAssets());
+        toolbar.add(viewAssetsButton);
 
-        JButton repeaterButton = new JButton("Send to Repeater");
-        repeaterButton.setToolTipText("Open the affected asset URL in Burp Repeater");
-        repeaterButton.addActionListener(e -> sendToRepeater());
-        toolbar.add(repeaterButton);
+        scanProxyButton = new JButton("Scan Proxy Traffic");
+        scanProxyButton.setToolTipText("Scan up to 10 recent unique in-scope proxy history endpoints with Lory AI");
+        scanProxyButton.addActionListener(e -> scanProxyTraffic());
+        toolbar.add(scanProxyButton);
 
         JButton exportButton = new JButton("Export SARIF / JSON");
         exportButton.setToolTipText("Export visible findings to SARIF 2.1.0 or JSON");
         exportButton.addActionListener(e -> exportFindings());
         toolbar.add(exportButton);
 
-        countLabel = new JLabel("0 findings");
-        countLabel.setBorder(new EmptyBorder(0, 12, 0, 0));
-        toolbar.add(countLabel);
-
-        // -- Filter bar --
+        // -- Second row: Filter bar --
         JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         filterBar.setOpaque(false);
 
@@ -132,9 +145,13 @@ public class FindingsPanel {
         filterBar.add(severityFilter);
 
         filterBar.add(new JLabel("Status:"));
-        statusFilter = new JComboBox<>(new String[]{"All", "open", "in_progress", "resolved", "pending_review", "passive"});
+        statusFilter = new JComboBox<>(new String[]{"All", "open", "in_progress", "resolved", "pending_review", "passive", "ai_scan"});
         statusFilter.addActionListener(e -> applyFilters());
         filterBar.add(statusFilter);
+
+        countLabel = new JLabel("0 findings");
+        countLabel.setBorder(new EmptyBorder(0, 12, 0, 0));
+        filterBar.add(countLabel);
 
         topPanel.add(toolbar);
         topPanel.add(filterBar);
@@ -162,16 +179,40 @@ public class FindingsPanel {
         findingsTable.getColumnModel().getColumn(2).setCellRenderer(new SeverityCellRenderer());
 
         // Column widths
-        findingsTable.getColumnModel().getColumn(0).setPreferredWidth(50);
+        findingsTable.getColumnModel().getColumn(0).setPreferredWidth(70);
         findingsTable.getColumnModel().getColumn(1).setPreferredWidth(300);
         findingsTable.getColumnModel().getColumn(2).setPreferredWidth(80);
         findingsTable.getColumnModel().getColumn(3).setPreferredWidth(90);
         findingsTable.getColumnModel().getColumn(4).setPreferredWidth(200);
         findingsTable.getColumnModel().getColumn(5).setPreferredWidth(70);
 
+        // Right-click popup menu on table rows
+        JPopupMenu tablePopup = createRowActionPopupMenu();
+        findingsTable.setComponentPopupMenu(tablePopup);
+        findingsTable.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                selectRowAtPoint(e);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                selectRowAtPoint(e);
+            }
+
+            private void selectRowAtPoint(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    int row = findingsTable.rowAtPoint(e.getPoint());
+                    if (row >= 0 && row < findingsTable.getRowCount()) {
+                        findingsTable.setRowSelectionInterval(row, row);
+                    }
+                }
+            }
+        });
+
         JScrollPane tableScroll = new JScrollPane(findingsTable);
 
-        // -- Detail area --
+        // -- Detail pane + bottom action bar --
         detailArea = new JTextArea();
         detailArea.setEditable(false);
         detailArea.setLineWrap(true);
@@ -180,7 +221,29 @@ public class FindingsPanel {
         JScrollPane detailScroll = new JScrollPane(detailArea);
         detailScroll.setPreferredSize(new Dimension(0, 200));
 
-        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, tableScroll, detailScroll);
+        JPanel detailActionBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        detailActionBar.setOpaque(false);
+
+        JButton repeaterButton = new JButton("Send to Repeater");
+        repeaterButton.setToolTipText("Open the affected asset URL in Burp Repeater");
+        repeaterButton.addActionListener(e -> sendToRepeater());
+        detailActionBar.add(repeaterButton);
+
+        JButton retestButton = new JButton("Request Retest");
+        retestButton.setToolTipText("Request a retest for the selected Lorikeet finding (retest.request)");
+        retestButton.addActionListener(e -> requestRetestForSelected());
+        detailActionBar.add(retestButton);
+
+        JButton siteMapButton = new JButton("Import to SiteMap");
+        siteMapButton.setToolTipText("Import the selected finding into Burp SiteMap as an AuditIssue");
+        siteMapButton.addActionListener(e -> importSelectedToSiteMap());
+        detailActionBar.add(siteMapButton);
+
+        JPanel detailPane = new JPanel(new BorderLayout(0, 2));
+        detailPane.add(detailScroll, BorderLayout.CENTER);
+        detailPane.add(detailActionBar, BorderLayout.SOUTH);
+
+        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, tableScroll, detailPane);
         splitPane.setResizeWeight(0.65);
         panel.add(splitPane, BorderLayout.CENTER);
     }
@@ -191,20 +254,22 @@ public class FindingsPanel {
     }
 
     /**
-     * Pulls latest findings from the Lorikeet platform on a background thread
-     * and refreshes the table. Disables the sync button while in flight.
+     * Pulls latest findings from the Lorikeet platform via {@code findings.search}
+     * on a background thread and refreshes the table.
      */
     public void syncFindings() {
-        if (!syncButton.isEnabled()) {
+        if (!pullButton.isEnabled()) {
             return;
         }
-        syncButton.setEnabled(false);
-        countLabel.setText("Syncing...");
+        pullButton.setEnabled(false);
+        countLabel.setText("Pulling...");
+
+        String selectedStore = (String) storeCombo.getSelectedItem();
 
         new SwingWorker<List<Map<String, String>>, Void>() {
             @Override
             protected List<Map<String, String>> doInBackground() {
-                return lorikeetApi.getFindings();
+                return lorikeetApi.getFindings(selectedStore, null, 100);
             }
 
             @Override
@@ -215,12 +280,12 @@ public class FindingsPanel {
                     refreshTable();
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
-                    countLabel.setText("Sync failed");
-                    api.logging().logToError("Sync error: " + message);
-                    JOptionPane.showMessageDialog(panel, "Failed to sync findings: " + message,
+                    countLabel.setText("Pull failed");
+                    api.logging().logToError("Pull findings error: " + message);
+                    JOptionPane.showMessageDialog(panel, "Failed to pull findings: " + message,
                             "Lorikeet", JOptionPane.ERROR_MESSAGE);
                 } finally {
-                    syncButton.setEnabled(true);
+                    pullButton.setEnabled(true);
                 }
             }
         }.execute();
@@ -230,19 +295,255 @@ public class FindingsPanel {
      * Adds a passively correlated finding to the table (safe to call from any thread).
      */
     public void addPassiveFinding(Map<String, String> finding) {
-        if (finding == null) return;
+        if (finding == null) {
+            return;
+        }
+        addFindings(List.of(finding));
+    }
+
+    /**
+     * Appends one or more findings to the table (safe to call from any thread).
+     */
+    public void addFindings(List<Map<String, String>> newFindings) {
+        if (newFindings == null || newFindings.isEmpty()) {
+            return;
+        }
         SwingUtilities.invokeLater(() -> {
             List<Map<String, String>> updated = new ArrayList<>(findings);
-            updated.add(finding);
+            for (Map<String, String> f : newFindings) {
+                if (f != null) {
+                    updated.add(f);
+                    tableModel.addRow(rowForFinding(f));
+                }
+            }
             findings = updated;
-            tableModel.addRow(rowForFinding(finding));
             updateCountLabel();
         });
+    }
+
+    /**
+     * Converts a finding map to a Burp {@link AuditIssue} and adds it to {@code api.siteMap()}.
+     */
+    public static AuditIssue toAuditIssue(Map<String, String> finding, HttpRequestResponse... evidence) {
+        String title = finding.getOrDefault("title", "Lorikeet Finding");
+        String asset = finding.getOrDefault("affected_asset", "");
+        AuditIssueSeverity severity = mapSeverity(finding.getOrDefault("severity", ""));
+        String detail = "<p>" + escapeHtml(finding.getOrDefault("description", title)) + "</p>";
+        String remediation = "<p>" + escapeHtml(finding.getOrDefault("remediation", "")) + "</p>";
+        List<HttpRequestResponse> reqResList = (evidence != null && evidence.length > 0 && evidence[0] != null)
+                ? List.of(evidence[0])
+                : Collections.emptyList();
+
+        return AuditIssue.auditIssue(
+                title,
+                detail,
+                remediation,
+                asset,
+                severity,
+                AuditIssueConfidence.FIRM,
+                null,
+                null,
+                severity,
+                reqResList
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // Toolbar actions: View Assets & Scan Proxy Traffic
+    // ---------------------------------------------------------------
+
+    private void viewAssets() {
+        if (!viewAssetsButton.isEnabled()) {
+            return;
+        }
+        viewAssetsButton.setEnabled(false);
+
+        new SwingWorker<List<Map<String, String>>, Void>() {
+            @Override
+            protected List<Map<String, String>> doInBackground() {
+                return lorikeetApi.getAssets(100);
+            }
+
+            @Override
+            protected void done() {
+                viewAssetsButton.setEnabled(true);
+                try {
+                    List<Map<String, String>> assets = get();
+                    showAssetsDialog(assets);
+                } catch (Exception ex) {
+                    String message = rootCauseMessage(ex);
+                    api.logging().logToError("View assets error: " + message);
+                    JOptionPane.showMessageDialog(panel, "Failed to load assets: " + message,
+                            "Lorikeet Assets", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
+    private void showAssetsDialog(List<Map<String, String>> assets) {
+        if (assets.isEmpty()) {
+            JOptionPane.showMessageDialog(panel, "No scoped assets found.",
+                    "Lorikeet Assets", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        String[] cols = {"Asset", "Findings", "High / Crit", "Scope Verdict"};
+        DefaultTableModel assetModel = new DefaultTableModel(cols, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        for (Map<String, String> a : assets) {
+            String asset = !a.getOrDefault("affected_asset", "").isBlank()
+                    ? a.get("affected_asset") : a.getOrDefault("asset", "");
+            String count = !a.getOrDefault("findings_count", "").isBlank()
+                    ? a.get("findings_count") : a.getOrDefault("finding_count", "0");
+            String highCrit = !a.getOrDefault("high_or_above", "").isBlank()
+                    ? a.get("high_or_above") : a.getOrDefault("high_crit_count", "0");
+            String scope = !a.getOrDefault("scope", "").isBlank()
+                    ? a.get("scope") : a.getOrDefault("scope_verdict", "unknown");
+            assetModel.addRow(new Object[]{asset, count, highCrit, scope});
+        }
+
+        JTable assetTable = new JTable(assetModel);
+        assetTable.setAutoCreateRowSorter(true);
+        assetTable.getColumnModel().getColumn(0).setPreferredWidth(280);
+        assetTable.getColumnModel().getColumn(1).setPreferredWidth(80);
+        assetTable.getColumnModel().getColumn(2).setPreferredWidth(90);
+        assetTable.getColumnModel().getColumn(3).setPreferredWidth(130);
+
+        JScrollPane scroll = new JScrollPane(assetTable);
+        scroll.setPreferredSize(new Dimension(650, 360));
+
+        JOptionPane.showMessageDialog(panel, scroll,
+                "Lorikeet Scoped Assets (" + assets.size() + ")", JOptionPane.PLAIN_MESSAGE);
+    }
+
+    private void scanProxyTraffic() {
+        if (!scanProxyButton.isEnabled()) {
+            return;
+        }
+
+        List<ProxyHttpRequestResponse> history = api.proxy().history();
+        List<ProxyHttpRequestResponse> targets = new ArrayList<>();
+        Set<String> seenHostPath = new LinkedHashSet<>();
+
+        for (int i = history.size() - 1; i >= 0 && targets.size() < MAX_PROXY_SCAN_TARGETS; i--) {
+            ProxyHttpRequestResponse item = history.get(i);
+            HttpRequest req = item.request();
+            if (req == null) {
+                continue;
+            }
+            String url = req.url();
+            if (url == null || url.isBlank() || !api.scope().isInScope(url)) {
+                continue;
+            }
+            String host = (req.httpService() != null && req.httpService().host() != null)
+                    ? req.httpService().host().toLowerCase(Locale.ROOT)
+                    : "";
+            String path = req.pathWithoutQuery() != null ? req.pathWithoutQuery() : "/";
+            String key = host + "|" + path;
+            if (seenHostPath.add(key)) {
+                targets.add(item);
+            }
+        }
+
+        if (targets.isEmpty()) {
+            JOptionPane.showMessageDialog(panel,
+                    "No recent in-scope proxy history items found.\nEnsure your target is added to Burp Suite Scope.",
+                    "Scan Proxy Traffic", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        scanProxyButton.setEnabled(false);
+        countLabel.setText("Scanning " + targets.size() + " proxy item(s)...");
+
+        new SwingWorker<ProxyScanSummary, Void>() {
+            @Override
+            protected ProxyScanSummary doInBackground() {
+                List<Map<String, String>> discovered = new ArrayList<>();
+                int errors = 0;
+
+                for (ProxyHttpRequestResponse item : targets) {
+                    HttpRequest req = item.request();
+                    String url = req.url();
+                    String rawResp = item.response() != null ? item.response().toString() : null;
+                    String traffic = LorikeetAPI.formatHttpTraffic(req.toString(), rawResp);
+
+                    try {
+                        List<Map<String, String>> found = lorikeetApi.scanWithLory(url, traffic);
+                        HttpRequestResponse reqRes = item.response() != null
+                                ? HttpRequestResponse.httpRequestResponse(req, item.response())
+                                : null;
+
+                        for (Map<String, String> f : found) {
+                            if (f.getOrDefault("id", "").startsWith("LORY-AI-")) {
+                                f.put("id", "LORY-AI-" + localAiSeq.getAndIncrement());
+                            }
+                            discovered.add(f);
+                            if (!f.getOrDefault("affected_asset", "").isBlank()) {
+                                api.siteMap().add(toAuditIssue(f, reqRes));
+                            }
+                        }
+                    } catch (Exception ex) {
+                        errors++;
+                        api.logging().logToError("Proxy scan failed for " + url + ": " + ex.getMessage());
+                    }
+                }
+                return new ProxyScanSummary(targets.size(), discovered, errors);
+            }
+
+            @Override
+            protected void done() {
+                scanProxyButton.setEnabled(true);
+                try {
+                    ProxyScanSummary summary = get();
+                    if (!summary.findings().isEmpty()) {
+                        addFindings(summary.findings());
+                    } else {
+                        updateCountLabel();
+                    }
+                    String msg = "Scanned " + summary.scannedCount() + " unique in-scope endpoint(s).\n"
+                            + "Findings discovered: " + summary.findings().size()
+                            + (summary.errors() > 0 ? "\nErrors: " + summary.errors() + " (see Extensions > Errors)" : "");
+                    JOptionPane.showMessageDialog(panel, msg,
+                            "Scan Proxy Traffic", JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception ex) {
+                    updateCountLabel();
+                    String message = rootCauseMessage(ex);
+                    api.logging().logToError("Proxy scan error: " + message);
+                    JOptionPane.showMessageDialog(panel, "Proxy scan failed: " + message,
+                            "Scan Proxy Traffic", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
+    private record ProxyScanSummary(int scannedCount, List<Map<String, String>> findings, int errors) {
     }
 
     // ---------------------------------------------------------------
     // Internal helpers
     // ---------------------------------------------------------------
+
+    private JPopupMenu createRowActionPopupMenu() {
+        JPopupMenu popup = new JPopupMenu();
+
+        JMenuItem repeaterItem = new JMenuItem("Send to Repeater");
+        repeaterItem.addActionListener(e -> sendToRepeater());
+        popup.add(repeaterItem);
+
+        JMenuItem retestItem = new JMenuItem("Request Retest");
+        retestItem.addActionListener(e -> requestRetestForSelected());
+        popup.add(retestItem);
+
+        JMenuItem siteMapItem = new JMenuItem("Import to SiteMap");
+        siteMapItem.addActionListener(e -> importSelectedToSiteMap());
+        popup.add(siteMapItem);
+
+        return popup;
+    }
 
     private void refreshTable() {
         tableModel.setRowCount(0);
@@ -311,10 +612,10 @@ public class FindingsPanel {
     }
 
     /**
-     * {@code findings.list} only returns summary fields, so this fetches the
-     * full body (description, evidence, remediation, attack scenario) via
-     * {@code findings.get} in the background. Passive findings are displayed
-     * directly from their local map.
+     * {@code findings.search} / {@code findings.list} may only return summary fields,
+     * so this fetches the full body (description, evidence, remediation, attack scenario)
+     * via {@code findings.get} in the background. Local passive and Lory AI scan findings
+     * are displayed directly from their local map.
      */
     private void showSelectedDetail() {
         int viewRow = findingsTable.getSelectedRow();
@@ -323,21 +624,23 @@ public class FindingsPanel {
             return;
         }
         int modelRow = findingsTable.convertRowIndexToModel(viewRow);
-        if (modelRow < 0 || modelRow >= findings.size()) return;
+        if (modelRow < 0 || modelRow >= findings.size()) {
+            return;
+        }
 
         Map<String, String> summary = findings.get(modelRow);
         String idStr = summary.getOrDefault("id", "");
-        if (idStr.startsWith("P-")) {
+        String ref = summary.getOrDefault("ref", "");
+        if (idStr.startsWith("P-") || idStr.startsWith("LORY-AI-")) {
             detailArea.setText(formatDetail(summary));
             detailArea.setCaretPosition(0);
             return;
         }
 
-        int id;
-        try {
-            id = Integer.parseInt(idStr);
-        } catch (NumberFormatException nfe) {
-            detailArea.setText("Invalid finding id.");
+        String lookupKey = !ref.isBlank() ? ref : idStr;
+        if (lookupKey.isBlank()) {
+            detailArea.setText(formatDetail(summary));
+            detailArea.setCaretPosition(0);
             return;
         }
 
@@ -347,7 +650,7 @@ public class FindingsPanel {
         new SwingWorker<Map<String, String>, Void>() {
             @Override
             protected Map<String, String> doInBackground() {
-                return lorikeetApi.getFinding(id);
+                return lorikeetApi.getFinding(lookupKey);
             }
 
             @Override
@@ -371,6 +674,10 @@ public class FindingsPanel {
         sb.append("TITLE:          ").append(f.getOrDefault("title", "")).append("\n");
         sb.append("SEVERITY:       ").append(f.getOrDefault("severity", "")).append("\n");
         sb.append("STATUS:         ").append(f.getOrDefault("status", "")).append("\n");
+        String store = f.getOrDefault("store", "");
+        if (!store.isBlank()) {
+            sb.append("STORE:          ").append(store).append("\n");
+        }
         sb.append("AFFECTED ASSET: ").append(f.getOrDefault("affected_asset", "")).append("\n");
         sb.append("CWE:            ").append(f.getOrDefault("cwe_id", "")).append("\n");
         sb.append("CATEGORY:       ").append(f.getOrDefault("category", "")).append("\n");
@@ -393,7 +700,9 @@ public class FindingsPanel {
      */
     private void sendToRepeater() {
         Map<String, String> selected = getSelectedFinding();
-        if (selected == null) return;
+        if (selected == null) {
+            return;
+        }
 
         String asset = selected.getOrDefault("affected_asset", "");
         if (asset.isBlank()) {
@@ -422,12 +731,15 @@ public class FindingsPanel {
      */
     private void requestRetestForSelected() {
         Map<String, String> selected = getSelectedFinding();
-        if (selected == null) return;
+        if (selected == null) {
+            return;
+        }
 
         String idStr = selected.getOrDefault("id", "");
         int findingId;
         try {
-            findingId = Integer.parseInt(idStr);
+            String numericPart = idStr.contains(":") ? idStr.substring(idStr.indexOf(':') + 1) : idStr;
+            findingId = Integer.parseInt(numericPart);
         } catch (NumberFormatException e) {
             JOptionPane.showMessageDialog(panel,
                     "Retest requests are only supported for synced Lorikeet findings.",
@@ -472,7 +784,9 @@ public class FindingsPanel {
      */
     private void importSelectedToSiteMap() {
         Map<String, String> selected = getSelectedFinding();
-        if (selected == null) return;
+        if (selected == null) {
+            return;
+        }
 
         String title = selected.getOrDefault("title", "Lorikeet Finding");
         String asset = selected.getOrDefault("affected_asset", "");
@@ -482,23 +796,7 @@ public class FindingsPanel {
             return;
         }
 
-        AuditIssueSeverity severity = mapSeverity(selected.getOrDefault("severity", ""));
-        String detail = "<p>" + escapeHtml(selected.getOrDefault("description", title)) + "</p>";
-        String remediation = "<p>" + escapeHtml(selected.getOrDefault("remediation", "")) + "</p>";
-
-        AuditIssue issue = AuditIssue.auditIssue(
-                title,
-                detail,
-                remediation,
-                asset,
-                severity,
-                AuditIssueConfidence.FIRM,
-                null,
-                null,
-                severity,
-                Collections.emptyList()
-        );
-        api.siteMap().add(issue);
+        api.siteMap().add(toAuditIssue(selected));
         JOptionPane.showMessageDialog(panel, "Imported \"" + title + "\" to Burp SiteMap.",
                 "Import to SiteMap", JOptionPane.INFORMATION_MESSAGE);
     }
@@ -523,7 +821,9 @@ public class FindingsPanel {
                 null,
                 options,
                 options[0]);
-        if (choice < 0) return;
+        if (choice < 0) {
+            return;
+        }
 
         boolean sarif = (choice == 0);
         JFileChooser chooser = new JFileChooser();
@@ -585,7 +885,9 @@ public class FindingsPanel {
     }
 
     private static AuditIssueSeverity mapSeverity(String severity) {
-        if (severity == null) return AuditIssueSeverity.INFORMATION;
+        if (severity == null) {
+            return AuditIssueSeverity.INFORMATION;
+        }
         return switch (severity.trim().toLowerCase(Locale.ROOT)) {
             case "critical", "high" -> AuditIssueSeverity.HIGH;
             case "medium" -> AuditIssueSeverity.MEDIUM;
@@ -595,7 +897,9 @@ public class FindingsPanel {
     }
 
     private static String escapeHtml(String s) {
-        if (s == null) return "";
+        if (s == null) {
+            return "";
+        }
         return s.replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
