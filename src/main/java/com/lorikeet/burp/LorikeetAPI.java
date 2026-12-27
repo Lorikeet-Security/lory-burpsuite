@@ -1060,7 +1060,7 @@ public class LorikeetAPI {
         if (parsed instanceof List<?> list) {
             rawList = list;
         } else if (parsed instanceof Map<?, ?> map) {
-            for (String key : new String[]{"data", "findings", "assets", "results", "items"}) {
+            for (String key : new String[]{"data", "findings", "assets", "results", "items", "engagements"}) {
                 Object candidate = map.get(key);
                 if (candidate instanceof List<?> list) {
                     rawList = list;

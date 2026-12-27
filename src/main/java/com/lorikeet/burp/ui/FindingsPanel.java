@@ -1005,14 +1005,17 @@ public class FindingsPanel {
         }.execute();
     }
 
-    private record ProjectChoice(String id, String label) {
+    public record ProjectChoice(String id, String label) {
         @Override
         public String toString() {
             return label;
         }
     }
 
-    private JComboBox<ProjectChoice> buildProjectCombo(List<Map<String, String>> engagements, JTextField customIdField) {
+    public static JComboBox<ProjectChoice> buildProjectCombo(
+            LorikeetAPI lorikeetApi,
+            List<Map<String, String>> engagements,
+            JTextField customIdField) {
         DefaultComboBoxModel<ProjectChoice> model = new DefaultComboBoxModel<>();
         model.addElement(new ProjectChoice("", "(Workspace / No specific project)"));
         String savedId = lorikeetApi.getSavedEngagementId();
@@ -1054,7 +1057,7 @@ public class FindingsPanel {
         return combo;
     }
 
-    private static String resolveProjectId(JComboBox<ProjectChoice> combo, JTextField customIdField) {
+    public static String resolveProjectId(JComboBox<ProjectChoice> combo, JTextField customIdField) {
         ProjectChoice sel = (ProjectChoice) combo.getSelectedItem();
         if (sel == null) {
             return "";
@@ -1067,7 +1070,7 @@ public class FindingsPanel {
 
     private void pushSingleToTalon(Map<String, String> selected, List<Map<String, String>> engagements) {
         JTextField customEngField = new JTextField("", 14);
-        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(engagements, customEngField);
+        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(lorikeetApi, engagements, customEngField);
         JTextField titleField = new JTextField(selected.getOrDefault("title", ""), 32);
         JComboBox<String> sevCombo = new JComboBox<>(new String[]{"critical", "high", "medium", "low", "info"});
         String existingSev = selected.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
@@ -1162,7 +1165,7 @@ public class FindingsPanel {
 
     private void pushBulkToTalon(List<Map<String, String>> selectedList, List<Map<String, String>> engagements) {
         JTextField customEngField = new JTextField("", 14);
-        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(engagements, customEngField);
+        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(lorikeetApi, engagements, customEngField);
         JPanel form = new JPanel(new GridBagLayout());
         GridBagConstraints g = new GridBagConstraints();
         g.insets = new Insets(4, 4, 4, 4);
@@ -1191,6 +1194,7 @@ public class FindingsPanel {
         lorikeetApi.saveEngagementId(engId);
 
         pushTalonButton.setEnabled(false);
+        detailPushTalonButton.setEnabled(false);
         countLabel.setText("Pushing " + selectedList.size() + "...");
 
         new SwingWorker<PushSummary, Void>() {
@@ -1246,19 +1250,20 @@ public class FindingsPanel {
             @Override
             protected void done() {
                 pushTalonButton.setEnabled(true);
+                detailPushTalonButton.setEnabled(true);
                 updateCountLabel();
                 try {
                     PushSummary summary = get();
                     JOptionPane.showMessageDialog(panel,
-                            "Push to Talon complete:\nCreated: " + summary.created()
+                            "Create Finding complete:\nCreated: " + summary.created()
                                     + "\nDuplicates: " + summary.duplicates()
                                     + "\nErrors: " + summary.errors(),
-                            "Push to Talon", JOptionPane.INFORMATION_MESSAGE);
+                            "Create Finding", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     String err = rootCauseMessage(ex);
-                    api.logging().logToError("Bulk push to Talon failed: " + err);
-                    JOptionPane.showMessageDialog(panel, "Failed to push findings: " + err,
-                            "Push to Talon Error", JOptionPane.ERROR_MESSAGE);
+                    api.logging().logToError("Bulk create finding failed: " + err);
+                    JOptionPane.showMessageDialog(panel, "Failed to create findings: " + err,
+                            "Create Finding Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();

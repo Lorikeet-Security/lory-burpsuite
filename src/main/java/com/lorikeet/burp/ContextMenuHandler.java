@@ -85,17 +85,17 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         });
         items.add(scopeItem);
 
-        // -- Push to Talon (Consultant / Admin tokens with findings:write only) --
+        // -- Create Finding in Talon (Consultant / Admin tokens with findings:write only) --
         if (lorikeetApi.isConsultantMode()) {
-            JMenuItem reportItem = new JMenuItem("Push to Talon");
+            JMenuItem reportItem = new JMenuItem("Create Finding in Talon");
             reportItem.addActionListener(e -> {
                 HttpRequestResponse reqRes = selectedMessages.get(0);
                 if (reqRes.request() == null) {
                     JOptionPane.showMessageDialog(suiteFrame(), "Selected item has no HTTP request.",
-                            "Push to Talon", JOptionPane.WARNING_MESSAGE);
+                            "Create Finding in Talon", JOptionPane.WARNING_MESSAGE);
                     return;
                 }
-                reportFinding(reqRes);
+                openCreateFindingDialog(reqRes);
             });
             items.add(reportItem);
         }
@@ -160,21 +160,50 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
     }
 
     /**
+     * Fetches engagements in the background and then opens the Create Finding dialog.
+     */
+    private void openCreateFindingDialog(HttpRequestResponse reqRes) {
+        new SwingWorker<List<Map<String, String>>, Void>() {
+            @Override
+            protected List<Map<String, String>> doInBackground() {
+                try {
+                    return lorikeetApi.getEngagements(50);
+                } catch (Exception ex) {
+                    api.logging().logToOutput("Could not pull engagements list (falling back to manual ID): " + ex.getMessage());
+                    return List.of();
+                }
+            }
+
+            @Override
+            protected void done() {
+                List<Map<String, String>> engagements = List.of();
+                try {
+                    engagements = get();
+                } catch (Exception ignored) {
+                }
+                reportFinding(reqRes, engagements);
+            }
+        }.execute();
+    }
+
+    /**
      * Opens a dialog to compose a finding from the selected request/response,
      * then pushes it to the Lorikeet platform. The server scope-checks the
      * affected asset and will reject out-of-scope targets.
      */
-    private void reportFinding(HttpRequestResponse reqRes) {
+    private void reportFinding(HttpRequestResponse reqRes, List<Map<String, String>> engagements) {
         HttpRequest request = reqRes.request();
         String url = request.url();
 
+        JTextField customEngField = new JTextField("", 14);
+        JComboBox<FindingsPanel.ProjectChoice> projectCombo =
+                FindingsPanel.buildProjectCombo(lorikeetApi, engagements, customEngField);
         JTextField assetField = new JTextField(truncateUrl(url, 255), 30);
         assetField.setToolTipText(truncateUrl(url, 255));
         JTextField titleField = new JTextField("", 30);
         JComboBox<String> severityBox = new JComboBox<>(new String[]{"Critical", "High", "Medium", "Low", "Info"});
         severityBox.setSelectedItem("Medium");
         JTextField cweField = new JTextField("", 10);
-        JTextField engagementField = new JTextField(lorikeetApi.getSavedEngagementId(), 10);
         JTextArea descArea = new JTextArea(5, 30);
         descArea.setLineWrap(true);
         descArea.setWrapStyleWord(true);
@@ -186,6 +215,18 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
 
         int row = 0;
         gbc.gridx = 0; gbc.gridy = row;
+        form.add(new JLabel("Project / Engagement:"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1;
+        form.add(projectCombo, gbc);
+        row++;
+
+        gbc.gridx = 0; gbc.gridy = row; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
+        form.add(new JLabel("Custom ID (if selected):"), gbc);
+        gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1;
+        form.add(customEngField, gbc);
+        row++;
+
+        gbc.gridx = 0; gbc.gridy = row; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0;
         form.add(new JLabel("Affected Asset:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1;
         form.add(assetField, gbc);
@@ -210,18 +251,12 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
         row++;
 
         gbc.gridx = 0; gbc.gridy = row;
-        form.add(new JLabel("Engagement ID (optional):"), gbc);
-        gbc.gridx = 1;
-        form.add(engagementField, gbc);
-        row++;
-
-        gbc.gridx = 0; gbc.gridy = row;
         form.add(new JLabel("Description:"), gbc);
         gbc.gridx = 1; gbc.fill = GridBagConstraints.BOTH; gbc.weighty = 1;
         form.add(new JScrollPane(descArea), gbc);
 
         int result = JOptionPane.showConfirmDialog(suiteFrame(), form,
-                "Push to Talon", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+                "Create Finding in Talon", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) return;
 
         String asset = assetField.getText().trim();
@@ -230,7 +265,7 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
             return;
         }
 
-        String engagementId = engagementField.getText().trim();
+        String engagementId = FindingsPanel.resolveProjectId(projectCombo, customEngField);
         lorikeetApi.saveEngagementId(engagementId);
 
         Map<String, String> finding = new LinkedHashMap<>();
@@ -267,13 +302,13 @@ public class ContextMenuHandler implements ContextMenuItemsProvider {
                     String id = resp.getOrDefault("finding_id", "");
                     api.logging().logToOutput("Finding pushed: ID " + id);
                     JOptionPane.showMessageDialog(suiteFrame(),
-                            "Finding pushed to Talon successfully (ID: " + id + "). It is held for human review before it reaches any client report.",
-                            "Push to Talon", JOptionPane.INFORMATION_MESSAGE);
+                            "Finding created in Talon successfully (ID: " + id + "). It is held for human review before it reaches any client report.",
+                            "Create Finding in Talon", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     String message = rootCauseMessage(ex);
-                    api.logging().logToError("Push finding error: " + message);
-                    JOptionPane.showMessageDialog(suiteFrame(), "Failed to push finding: " + message,
-                            "Lorikeet", JOptionPane.ERROR_MESSAGE);
+                    api.logging().logToError("Create finding error: " + message);
+                    JOptionPane.showMessageDialog(suiteFrame(), "Failed to create finding: " + message,
+                            "Create Finding in Talon", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();
