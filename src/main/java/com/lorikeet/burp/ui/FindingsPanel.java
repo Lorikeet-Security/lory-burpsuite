@@ -339,12 +339,21 @@ public class FindingsPanel {
         }
 
         List<Map<String, String>> imported = new ArrayList<>();
+        int skippedOutOfScope = 0;
         for (AuditIssue issue : burpIssues) {
             if (issue == null) {
                 continue;
             }
             String title = issue.name() != null ? issue.name() : "Burp Issue";
             String asset = issue.baseUrl() != null ? issue.baseUrl() : "";
+            if (asset.isBlank() || !api.scope().isInScope(asset)) {
+                skippedOutOfScope++;
+                continue;
+            }
+            String rawDetail = issue.detail() != null ? issue.detail() : "";
+            if (title.startsWith("[Lory") || rawDetail.contains("LorikeetScanCheck")) {
+                continue;
+            }
             String key = title + "|" + asset;
             if (existingKeys.contains(key)) {
                 continue;
@@ -358,7 +367,7 @@ public class FindingsPanel {
             row.put("status", "burp_issue");
             row.put("affected_asset", asset);
             row.put("cwe_id", "");
-            row.put("description", stripHtmlTags(issue.detail()));
+            row.put("description", stripHtmlTags(rawDetail));
             row.put("remediation", stripHtmlTags(issue.remediation()));
 
             List<HttpRequestResponse> reqRes = issue.requestResponses();
@@ -372,8 +381,10 @@ public class FindingsPanel {
         }
 
         if (imported.isEmpty()) {
-            JOptionPane.showMessageDialog(panel, "All current Burp Suite issues are already in the table.",
-                    "Pull Burp Issues", JOptionPane.INFORMATION_MESSAGE);
+            String msg = skippedOutOfScope > 0
+                    ? "No in-scope Burp Suite issues found (" + skippedOutOfScope + " out-of-scope issue(s) skipped). Add your target to Target > Scope first."
+                    : "All current in-scope Burp Suite issues are already in the table.";
+            JOptionPane.showMessageDialog(panel, msg, "Pull Burp Issues", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
         addFindings(imported);
@@ -830,7 +841,7 @@ public class FindingsPanel {
         Map<String, String> summary = findings.get(modelRow);
         String idStr = summary.getOrDefault("id", "");
         String ref = summary.getOrDefault("ref", "");
-        if (idStr.startsWith("P-") || idStr.startsWith("LORY-AI-")) {
+        if (idStr.startsWith("BURP-") || idStr.startsWith("P-") || idStr.startsWith("LORY-AI-")) {
             detailArea.setText(formatDetail(summary));
             detailArea.setCaretPosition(0);
             return;
