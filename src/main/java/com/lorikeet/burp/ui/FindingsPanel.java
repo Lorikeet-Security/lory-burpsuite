@@ -351,7 +351,13 @@ public class FindingsPanel {
                 continue;
             }
             String rawDetail = issue.detail() != null ? issue.detail() : "";
-            if (title.startsWith("[Lory") || rawDetail.contains("LorikeetScanCheck")) {
+            if (title.startsWith("[Lory")
+                    || rawDetail.contains("LorikeetScanCheck")
+                    || rawDetail.contains("<!-- lorikeet-extension -->")
+                    || title.equals("CORS Wildcard with Credentials")
+                    || title.equals("Missing Strict-Transport-Security Header")
+                    || title.equals("Exposed .git/HEAD")
+                    || title.equals("Potential SQL / Stack Trace Error Disclosure")) {
                 continue;
             }
             String key = title + "|" + asset;
@@ -531,7 +537,7 @@ public class FindingsPanel {
         String title = finding.getOrDefault("title", "Lorikeet Finding");
         String asset = finding.getOrDefault("affected_asset", "");
         AuditIssueSeverity severity = mapSeverity(finding.getOrDefault("severity", ""));
-        String detail = "<p>" + escapeHtml(finding.getOrDefault("description", title)) + "</p>";
+        String detail = "<p>" + escapeHtml(finding.getOrDefault("description", title)) + "</p><!-- lorikeet-extension -->";
         String remediation = "<p>" + escapeHtml(finding.getOrDefault("remediation", "")) + "</p>";
         List<HttpRequestResponse> reqResList = (evidence != null && evidence.length > 0 && evidence[0] != null)
                 ? List.of(evidence[0])

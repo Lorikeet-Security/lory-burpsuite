@@ -170,7 +170,7 @@ public class LorikeetScanCheck implements ScanCheck {
             HttpRequestResponse reqRes) {
         return AuditIssue.auditIssue(
                 title,
-                "<p>" + escapeHtml(detail) + "</p>",
+                "<p>" + escapeHtml(detail) + "</p><!-- lorikeet-extension -->",
                 "<p>" + escapeHtml(remediation) + "</p>",
                 url,
                 severity,
