@@ -623,6 +623,18 @@ public class LorikeetAPI {
     }
 
     /**
+     * Pulls engagements / projects for the authenticated company via {@code engagements.list}.
+     */
+    public List<Map<String, String>> getEngagements(int limit) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        if (limit > 0) {
+            args.put("limit", limit);
+        }
+        String[] fields = {"id", "target_asset", "engagement_types", "depth", "status", "findings_count", "created_at"};
+        return callToolForObjectArray("engagements.list", args, fields);
+    }
+
+    /**
      * Submits source code or traffic to Lory AI code review via
      * {@code POST {baseUrl}/ptaas/ajax/lory-code-review.php}.
      *

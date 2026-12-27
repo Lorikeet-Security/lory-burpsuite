@@ -117,8 +117,8 @@ public class FindingsPanel {
         pullBurpButton.addActionListener(e -> pullBurpIssues());
         toolbar.add(pullBurpButton);
 
-        pushTalonButton = new JButton("Push to Talon");
-        pushTalonButton.setToolTipText("Push one or more selected findings to a Lorikeet Talon engagement");
+        pushTalonButton = new JButton("Create Finding");
+        pushTalonButton.setToolTipText("Create a finding in a Talon project/engagement (from selected row(s) or new)");
         pushTalonButton.addActionListener(e -> pushSelectedToTalon());
         toolbar.add(pushTalonButton);
 
@@ -256,8 +256,8 @@ public class FindingsPanel {
         JPanel detailActionBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         detailActionBar.setOpaque(false);
 
-        detailPushTalonButton = new JButton("Push to Talon");
-        detailPushTalonButton.setToolTipText("Push the selected finding(s) to a Lorikeet Talon engagement");
+        detailPushTalonButton = new JButton("Create Finding");
+        detailPushTalonButton.setToolTipText("Create a finding in a Talon project/engagement");
         detailPushTalonButton.addActionListener(e -> pushSelectedToTalon());
         detailActionBar.add(detailPushTalonButton);
 
@@ -739,7 +739,7 @@ public class FindingsPanel {
     private JPopupMenu createRowActionPopupMenu() {
         JPopupMenu popup = new JPopupMenu();
 
-        popupPushTalonItem = new JMenuItem("Push to Talon");
+        popupPushTalonItem = new JMenuItem("Create Finding in Talon");
         popupPushTalonItem.addActionListener(e -> pushSelectedToTalon());
         popup.add(popupPushTalonItem);
 
@@ -955,23 +955,119 @@ public class FindingsPanel {
     }
 
     /**
-     * Pushes one or more selected findings to a Lorikeet Talon engagement via {@code findings.create}.
+     * Pulls available projects/engagements from Talon and opens the Create Finding dialog
+     * (pre-filled from selected Burp/AI rows, or blank when none are selected).
      */
     private void pushSelectedToTalon() {
-        List<Map<String, String>> selectedList = getSelectedFindings();
-        if (selectedList.isEmpty()) {
-            return;
+        List<Map<String, String>> selectedList = new ArrayList<>();
+        for (int viewRow : findingsTable.getSelectedRows()) {
+            int modelRow = findingsTable.convertRowIndexToModel(viewRow);
+            if (modelRow >= 0 && modelRow < findings.size()) {
+                selectedList.add(findings.get(modelRow));
+            }
         }
 
-        if (selectedList.size() == 1) {
-            pushSingleToTalon(selectedList.get(0));
-        } else {
-            pushBulkToTalon(selectedList);
+        pushTalonButton.setEnabled(false);
+        detailPushTalonButton.setEnabled(false);
+        countLabel.setText("Loading projects...");
+
+        new SwingWorker<List<Map<String, String>>, Void>() {
+            @Override
+            protected List<Map<String, String>> doInBackground() {
+                try {
+                    return lorikeetApi.getEngagements(50);
+                } catch (Exception ex) {
+                    api.logging().logToOutput("Could not pull engagements list (falling back to manual ID): " + ex.getMessage());
+                    return List.of();
+                }
+            }
+
+            @Override
+            protected void done() {
+                pushTalonButton.setEnabled(true);
+                detailPushTalonButton.setEnabled(true);
+                updateCountLabel();
+
+                List<Map<String, String>> engagements = List.of();
+                try {
+                    engagements = get();
+                } catch (Exception ignored) {
+                }
+
+                if (selectedList.isEmpty()) {
+                    pushSingleToTalon(Map.of(), engagements);
+                } else if (selectedList.size() == 1) {
+                    pushSingleToTalon(selectedList.get(0), engagements);
+                } else {
+                    pushBulkToTalon(selectedList, engagements);
+                }
+            }
+        }.execute();
+    }
+
+    private record ProjectChoice(String id, String label) {
+        @Override
+        public String toString() {
+            return label;
         }
     }
 
-    private void pushSingleToTalon(Map<String, String> selected) {
-        JTextField engField = new JTextField(lorikeetApi.getSavedEngagementId(), 14);
+    private JComboBox<ProjectChoice> buildProjectCombo(List<Map<String, String>> engagements, JTextField customIdField) {
+        DefaultComboBoxModel<ProjectChoice> model = new DefaultComboBoxModel<>();
+        model.addElement(new ProjectChoice("", "(Workspace / No specific project)"));
+        String savedId = lorikeetApi.getSavedEngagementId();
+        ProjectChoice toSelect = null;
+
+        for (Map<String, String> eng : engagements) {
+            String id = eng.getOrDefault("id", "").trim();
+            if (id.isEmpty()) {
+                continue;
+            }
+            String asset = eng.getOrDefault("target_asset", "");
+            String status = eng.getOrDefault("status", "");
+            String label = "#" + id + (asset.isEmpty() ? "" : " - " + asset) + (status.isEmpty() ? "" : " [" + status + "]");
+            ProjectChoice choice = new ProjectChoice(id, label);
+            model.addElement(choice);
+            if (id.equals(savedId)) {
+                toSelect = choice;
+            }
+        }
+        ProjectChoice customChoice = new ProjectChoice("__custom__", "Custom Project / Engagement ID...");
+        model.addElement(customChoice);
+
+        JComboBox<ProjectChoice> combo = new JComboBox<>(model);
+        if (toSelect != null) {
+            combo.setSelectedItem(toSelect);
+            customIdField.setEnabled(false);
+        } else if (!savedId.isEmpty()) {
+            combo.setSelectedItem(customChoice);
+            customIdField.setText(savedId);
+            customIdField.setEnabled(true);
+        } else {
+            customIdField.setEnabled(false);
+        }
+        combo.addActionListener(e -> {
+            ProjectChoice sel = (ProjectChoice) combo.getSelectedItem();
+            boolean isCustom = sel != null && "__custom__".equals(sel.id());
+            customIdField.setEnabled(isCustom);
+        });
+        return combo;
+    }
+
+    private static String resolveProjectId(JComboBox<ProjectChoice> combo, JTextField customIdField) {
+        ProjectChoice sel = (ProjectChoice) combo.getSelectedItem();
+        if (sel == null) {
+            return "";
+        }
+        if ("__custom__".equals(sel.id())) {
+            return customIdField.getText().trim();
+        }
+        return sel.id();
+    }
+
+    private void pushSingleToTalon(Map<String, String> selected, List<Map<String, String>> engagements) {
+        JTextField customEngField = new JTextField("", 14);
+        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(engagements, customEngField);
         JTextField titleField = new JTextField(selected.getOrDefault("title", ""), 32);
         JComboBox<String> sevCombo = new JComboBox<>(new String[]{"critical", "high", "medium", "low", "info"});
         String existingSev = selected.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
@@ -989,8 +1085,10 @@ public class FindingsPanel {
         g.fill = GridBagConstraints.HORIZONTAL;
 
         int r = 0;
-        g.gridx = 0; g.gridy = r; form.add(new JLabel("Engagement ID (optional):"), g);
-        g.gridx = 1; form.add(engField, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Project / Engagement:"), g);
+        g.gridx = 1; form.add(projectCombo, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Custom ID (if selected):"), g);
+        g.gridx = 1; form.add(customEngField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Title:"), g);
         g.gridx = 1; form.add(titleField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Severity:"), g);
@@ -1002,7 +1100,7 @@ public class FindingsPanel {
         g.gridx = 0; g.gridy = r; g.anchor = GridBagConstraints.NORTHWEST; form.add(new JLabel("Description:"), g);
         g.gridx = 1; form.add(new JScrollPane(descArea), g);
 
-        int confirm = JOptionPane.showConfirmDialog(panel, form, "Push Finding to Talon",
+        int confirm = JOptionPane.showConfirmDialog(panel, form, "Create Finding in Talon",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (confirm != JOptionPane.OK_OPTION) {
             return;
@@ -1012,11 +1110,11 @@ public class FindingsPanel {
         String asset = assetField.getText().trim();
         if (title.isEmpty() || asset.isEmpty()) {
             JOptionPane.showMessageDialog(panel, "Title and Affected Asset are required.",
-                    "Push to Talon", JOptionPane.WARNING_MESSAGE);
+                    "Create Finding", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
-        String engId = engField.getText().trim();
+        String engId = resolveProjectId(projectCombo, customEngField);
         lorikeetApi.saveEngagementId(engId);
 
         Map<String, String> payload = new LinkedHashMap<>();
@@ -1051,19 +1149,20 @@ public class FindingsPanel {
                     String summary = id.isBlank()
                             ? "Finding submitted (" + state + "). " + msg
                             : "Finding #" + id + " created (" + state + ").";
-                    JOptionPane.showMessageDialog(panel, summary.trim(), "Push to Talon", JOptionPane.INFORMATION_MESSAGE);
+                    JOptionPane.showMessageDialog(panel, summary.trim(), "Create Finding", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     String err = rootCauseMessage(ex);
-                    api.logging().logToError("Push to Talon failed: " + err);
-                    JOptionPane.showMessageDialog(panel, "Failed to push finding: " + err,
-                            "Push to Talon Error", JOptionPane.ERROR_MESSAGE);
+                    api.logging().logToError("Create finding failed: " + err);
+                    JOptionPane.showMessageDialog(panel, "Failed to create finding: " + err,
+                            "Create Finding Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();
     }
 
-    private void pushBulkToTalon(List<Map<String, String>> selectedList) {
-        JTextField engField = new JTextField(lorikeetApi.getSavedEngagementId(), 14);
+    private void pushBulkToTalon(List<Map<String, String>> selectedList, List<Map<String, String>> engagements) {
+        JTextField customEngField = new JTextField("", 14);
+        JComboBox<ProjectChoice> projectCombo = buildProjectCombo(engagements, customEngField);
         JPanel form = new JPanel(new GridBagLayout());
         GridBagConstraints g = new GridBagConstraints();
         g.insets = new Insets(4, 4, 4, 4);
@@ -1071,20 +1170,24 @@ public class FindingsPanel {
         g.fill = GridBagConstraints.HORIZONTAL;
 
         g.gridx = 0; g.gridy = 0; g.gridwidth = 2;
-        form.add(new JLabel("Push " + selectedList.size() + " selected findings to Talon."), g);
+        form.add(new JLabel("Create " + selectedList.size() + " selected findings in Talon."), g);
         g.gridy = 1; g.gridwidth = 1;
-        form.add(new JLabel("Engagement ID (optional):"), g);
+        form.add(new JLabel("Project / Engagement:"), g);
         g.gridx = 1;
-        form.add(engField, g);
+        form.add(projectCombo, g);
+        g.gridx = 0; g.gridy = 2;
+        form.add(new JLabel("Custom ID (if selected):"), g);
+        g.gridx = 1;
+        form.add(customEngField, g);
 
         int confirm = JOptionPane.showConfirmDialog(panel, form,
-                "Push " + selectedList.size() + " Findings to Talon",
+                "Create " + selectedList.size() + " Findings in Talon",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (confirm != JOptionPane.OK_OPTION) {
             return;
         }
 
-        String engId = engField.getText().trim();
+        String engId = resolveProjectId(projectCombo, customEngField);
         lorikeetApi.saveEngagementId(engId);
 
         pushTalonButton.setEnabled(false);
