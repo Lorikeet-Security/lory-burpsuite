@@ -1,119 +1,116 @@
-# Lorikeet Security - Burp Suite Extension
+<p align="center">
+  <img src="https://lorikeetsecurity.com/talon/assets/images/lory/lory-avatar.png?v=4" width="120" alt="Lory">
+</p>
 
-Burp Suite Professional extension for the Lorikeet Security PTaaS platform. Pull findings into Burp, report new findings back with a right-click, check testing scope, request retests, and search the vulnerability knowledge base -- all without leaving Burp Suite.
+<h1 align="center">Lory for Burp Suite</h1>
 
-This extension talks to the Lorikeet Security MCP server (`/ptaas/mcp/`) -- the same JSON-RPC tool surface available to AI agents like Claude Code and Cursor. There is no separate REST API.
+<p align="center">
+  <strong>Lorikeet Security inside Burp Suite Pro: sync findings, correlate live traffic, verify scope, request retests, and export SARIF.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Lorikeet-Security/lory-burpsuite/releases"><img src="https://img.shields.io/badge/Release-v1.0.0-ba5663?style=for-the-badge" alt="Release v1.0.0"></a>
+  <img src="https://img.shields.io/badge/Java-17+-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 17+">
+  <img src="https://img.shields.io/badge/Burp_Montoya-2025.2-FF6633?style=for-the-badge" alt="Montoya 2025.2">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-20c997?style=for-the-badge" alt="MIT License"></a>
+</p>
+
+> [!WARNING]
+> **Authorized Testing Only.** Only use against targets within your authorized engagement scope.
+
+---
+
+## Quickstart
+
+### 1. Install the Extension
+
+Download `lorikeet-burp-extension-1.0.0.jar` from [Releases](https://github.com/Lorikeet-Security/lory-burpsuite/releases) (or build from source below), then in Burp Suite:
+
+1. Open **Extensions > Installed > Add**.
+2. Set Extension type to **Java** and select `lorikeet-burp-extension-1.0.0.jar`.
+3. Open the new **Lorikeet Security** tab.
+
+### 2. Connect Your Account
+
+1. Go to **Lorikeet Security > Settings**.
+2. Keep the default platform URL (`https://lorikeetsecurity.com`) or enter your self-hosted HTTPS URL.
+3. Paste your `lkmcp_...` API token from your Lorikeet Security dashboard.
+4. Click **Test Connection** (saves automatically on success) or **Save Settings**.
+
+---
 
 ## Features
 
-- **Sync Findings** -- Pull PTaaS pentest findings into a Burp tab with severity colour coding, sortable columns, a search/severity/status filter bar, and a detail pane. Selecting a finding lazily loads its full description, attack scenario, evidence, and remediation.
-- **Passive Correlation** -- Read-only `HttpHandler` that inspects in-scope HTTP responses (with zero extra requests) for high-signal issues (CORS wildcard with credentials, exposed `.git/HEAD`, SQL/stack trace error disclosures, missing HSTS on HTTPS) and reports deduplicated `AuditIssue` entries to Burp's SiteMap and Findings tab.
-- **Request Retest** -- Request a pentester retest directly from the Findings tab (`retest.request`).
-- **Import to SiteMap** -- Push any synced Lorikeet finding into Burp's SiteMap as a native `AuditIssue`.
-- **Export SARIF / JSON** -- Export visible findings to SARIF 2.1.0 or JSON.
-- **Push Findings** -- Right-click any request in Proxy, Repeater, Target, or Intruder to report a finding to the Lorikeet Security platform with a structured form (title, severity, CWE, description, evidence). The server scope-checks the affected asset and rejects out-of-scope targets. Findings land as `pending_review` until a human Lorikeet pentester approves them.
-- **Check Scope** -- Right-click a request to verify whether its host is within your authorised testing scope before you touch it.
-- **Search Knowledge Base** -- Right-click a request to search the OWASP ASVS/WSTG/Top10 + MITRE CWE/CAPEC knowledge base.
-- **Send to Repeater** -- Open a finding's affected asset directly in Burp Repeater for manual testing.
-- **Persistent Settings** -- API URL and MCP token are saved across Burp sessions.
+| Capability | Description |
+| :--- | :--- |
+| **Findings Sync & Triage** | Pull engagement findings into a sortable, searchable table with severity/status filters and lazy-loaded descriptions, attack scenarios, evidence, and remediation. |
+| **Passive Traffic Correlation** | Zero-overhead, read-only `HttpHandler` that inspects in-scope responses for CORS `*` + credentials, missing HSTS, exposed `.git/HEAD`, and SQL/stack-trace errors, logging deduplicated `AuditIssue` items. |
+| **SiteMap Integration** | Import synced Lorikeet findings directly into Burp's native **Target > SiteMap** as `AuditIssue` entries. |
+| **Request Retest** | Trigger a pentester retest directly from the **Findings** tab. |
+| **Send to Repeater** | Open any finding's affected URL in Burp Repeater with one click (IPv4, IPv6, and custom port safe). |
+| **Scope Verification** | Right-click any request in Proxy, Repeater, Target, or Intruder to verify whether its host is in your authorized scope. |
+| **Knowledge Base Search** | Right-click any request to query OWASP ASVS/WSTG/Top 10 and MITRE CWE/CAPEC guidance pre-filled from the request path. |
+| **SARIF 2.1.0 & JSON Export** | Export filtered findings to SARIF v2.1.0 or JSON for CI/CD and reporting. |
 
-> This extension does not launch ASM scans and does not run its own AI analysis of traffic -- the Lorikeet MCP server intentionally exposes only the curated PTaaS findings surface, not the ASM scanner or arbitrary request analysis. Everything shown here reflects real data from your Lorikeet Security account.
-
-## Requirements
-
-- Burp Suite Professional 2023.1 or later (Montoya API)
-- Java 17+
-- A Lorikeet Security platform account with an MCP API token
-
-## Installation
-
-1. Build the extension JAR (see below), or obtain a pre-built JAR.
-2. In Burp Suite, go to **Extensions > Installed > Add**.
-3. Set Extension type to **Java**.
-4. Select the built JAR file.
-5. The "Lorikeet Security" tab will appear in the Burp tab bar.
-
-## Configuration
-
-1. Open the **Lorikeet Security** tab in Burp.
-2. Switch to the **Settings** sub-tab.
-3. Enter your Lorikeet Security platform URL (default: `https://lorikeetsecurity.com`). The MCP endpoint is derived as `{url}/ptaas/mcp/`.
-4. Enter your MCP API key (starts with `lkmcp_`, generated in the PTaaS portal under Settings > MCP Tokens).
-5. Click **Test Connection** to verify.
-6. Click **Save Settings**.
+---
 
 ## Usage
 
-### Viewing Findings
+### Findings Tab
+1. Click **Sync Findings** to load findings from your Lorikeet Security workspace.
+2. Filter by text, severity, or status using the top filter bar.
+3. Select a row to inspect full details, then use **Send to Repeater**, **Request Retest**, **Import to SiteMap**, or **Export SARIF / JSON**.
 
-1. Open the **Lorikeet Security** tab.
-2. On the **Findings** sub-tab, click **Sync Findings**.
-3. Findings appear in the table with severity colour coding.
-4. Click a row to load and see full details (description, attack scenario, evidence, remediation) in the pane below.
-5. Select a finding and click **Send to Repeater** to open the affected URL in Repeater.
+### Right-Click Context Menu
+Right-click any HTTP request in **Proxy**, **Repeater**, **Target**, or **Intruder**:
+- **Check Lorikeet Scope** to confirm authorization before testing.
+- **Search Lorikeet Knowledge Base** to pull remediation and test cases for the active endpoint.
 
-### Reporting a Finding from Burp
+---
 
-1. In Proxy, Repeater, Target, or Intruder, right-click a request.
-2. Select **Report Finding to Lorikeet**.
-3. Fill in the title, severity, CWE, and description.
-4. The raw request and response are automatically attached as evidence.
-5. Click OK to push the finding to the platform. The affected asset must be in scope, or the server will reject it.
+<details>
+<summary><strong>Build from Source, Project Structure &amp; Troubleshooting</strong></summary>
 
-### Checking Scope
+### Requirements
+- Burp Suite Professional 2023.1+ (Montoya API)
+- Java 17+
 
-1. Right-click a request.
-2. Select **Check Lorikeet Scope**.
-3. A dialog shows whether the request's host is in scope, out of scope, or unknown, and how many scope rules matched.
-
-### Searching the Knowledge Base
-
-1. Right-click a request.
-2. Select **Search Lorikeet Knowledge Base**.
-3. Enter a query (e.g. "reflected XSS", "JWT algorithm confusion").
-4. Matching entries are shown with severity, source, and a description snippet.
-
-## Building from Source
-
-### Maven
-
+### Build & Test
 ```bash
-mvn clean package
+# Maven
+mvn clean verify          # runs JUnit 5 tests + packages target/lorikeet-burp-extension-1.0.0.jar
+
+# Gradle
+gradle clean check build  # runs JUnit 5 tests + packages build/libs/lorikeet-burp-extension-1.0.0.jar
 ```
 
-The JAR is produced at `target/lorikeet-burp-extension-1.0.0.jar`.
-
-### Gradle
-
-```bash
-gradle clean build
+### Project Structure
+```
+src/
+├── main/java/com/lorikeet/burp/
+│   ├── LorikeetExtension.java          Entry point (BurpExtension)
+│   ├── LorikeetAPI.java                JSON-RPC client & URL/TLS validation
+│   ├── JsonCodec.java                  Zero-dependency RFC-8259 JSON parser/serializer
+│   ├── SarifExporter.java              SARIF v2.1.0 & JSON exporter
+│   ├── PassiveCorrelationHandler.java  Read-only in-scope HTTP response listener
+│   ├── ContextMenuHandler.java         Right-click context menu provider
+│   └── ui/
+│       ├── LorikeetTab.java            Main suite tab
+│       ├── SettingsPanel.java          Connection settings & test-before-save
+│       └── FindingsPanel.java          Filterable table, SiteMap import, retest & export
+└── test/java/com/lorikeet/burp/
+    └── LorikeetBurpTest.java           JUnit 5 unit tests
 ```
 
-The JAR is produced at `build/libs/lorikeet-burp-extension-1.0.0.jar`.
+### Troubleshooting
+- **Connection failed:** Confirm your platform URL uses `https://` (`http://localhost` is allowed for local dev) and your `lkmcp_...` token is active. Check **Extensions > Output** for details.
+- **No findings appearing:** Ensure your token includes `findings:read`, then click **Sync Findings**.
+- **Extension fails to load:** Verify Burp Suite 2023.1+ and Java 17+, and check **Extensions > Errors**.
 
-## Project Structure
+</details>
 
-```
-src/main/java/com/lorikeet/burp/
-  LorikeetExtension.java          - Main entry point (BurpExtension)
-  LorikeetAPI.java                - JSON-RPC client for the Lorikeet Security MCP server
-  JsonCodec.java                  - Dependency-free JSON parser and serializer
-  SarifExporter.java              - SARIF 2.1.0 and JSON exporter
-  PassiveCorrelationHandler.java  - Read-only passive HTTP response correlation
-  ContextMenuHandler.java         - Right-click context menu integration
-  ui/
-    LorikeetTab.java              - Main extension tab
-    SettingsPanel.java            - API connection settings
-    FindingsPanel.java            - Filterable findings table, actions, and detail view
-```
-
-## Troubleshooting
-
-- **Connection failed**: Verify the platform URL is reachable and the MCP API key is correct and unrevoked. Check the Burp Extensions > Output tab for detailed error messages.
-- **"Missing required scope" errors**: Your token doesn't carry the scope a given action needs. Ask your account admin to reissue a token with the needed scopes.
-- **No findings appearing**: Ensure your MCP token has the `findings:read` scope. Click Sync Findings to refresh.
-- **Extension not loading**: Confirm you are running Burp Suite 2023.1+ with Java 17+. Check the Errors tab in Extensions for stack traces.
+---
 
 ## License
 
-MIT License -- see [LICENSE](LICENSE) for details.
+Licensed under the [MIT License](LICENSE).
