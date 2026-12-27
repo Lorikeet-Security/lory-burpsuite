@@ -422,13 +422,16 @@ public class LorikeetAPI {
             rpcBody.put("method", "tools/call");
             rpcBody.put("params", params);
 
+            if (withApiKey == null || withApiKey.isBlank()) {
+                throw new LorikeetApiException("No API token configured. Open the Settings tab and enter your lkmcp_... token.");
+            }
             String body = JsonCodec.stringify(rpcBody);
             URI endpoint = URI.create(mcpEndpoint(withApiUrl));
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(endpoint)
                     .timeout(TIMEOUT)
-                    .header("Authorization", "Bearer " + (withApiKey != null ? withApiKey : ""))
+                    .header("Authorization", "Bearer " + withApiKey.trim())
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .header("User-Agent", "LorikeetBurpExtension/" + LorikeetExtension.VERSION)
