@@ -428,15 +428,39 @@ public class FindingsPanel {
             }
             existingKeys.add(key);
 
+            burp.api.montoya.scanner.audit.issues.AuditIssueDefinition def = issue.definition();
+            String bg = def != null ? stripHtmlTags(def.background()) : "";
+            String detailText = stripHtmlTags(rawDetail);
+            String fullDesc = !detailText.isBlank() && !bg.isBlank() && !detailText.equals(bg)
+                    ? detailText + "\n\n" + bg
+                    : (!detailText.isBlank() ? detailText : bg);
+
+            String remText = stripHtmlTags(issue.remediation());
+            if (remText.isBlank() && def != null) {
+                remText = stripHtmlTags(def.remediation());
+            }
+
+            String cwe = extractCwe(rawDetail + " " + (def != null && def.background() != null ? def.background() : ""));
+            String category = def != null && def.name() != null && !def.name().isBlank()
+                    ? def.name()
+                    : "Burp Suite";
+            String conf = issue.confidence() == null ? "medium" : switch (issue.confidence()) {
+                case CERTAIN -> "high";
+                case FIRM -> "medium";
+                case TENTATIVE -> "low";
+            };
+
             Map<String, String> row = new LinkedHashMap<>();
             row.put("id", "BURP-" + localAiSeq.getAndIncrement());
             row.put("title", title);
             row.put("severity", issue.severity() != null ? issue.severity().name().toLowerCase(Locale.ROOT) : "info");
+            row.put("confidence", conf);
             row.put("status", "burp_issue");
             row.put("affected_asset", asset);
-            row.put("cwe_id", "");
-            row.put("description", stripHtmlTags(rawDetail));
-            row.put("remediation", stripHtmlTags(issue.remediation()));
+            row.put("category", category);
+            row.put("cwe_id", cwe);
+            row.put("description", fullDesc);
+            row.put("remediation", remText);
 
             List<HttpRequestResponse> reqRes = issue.requestResponses();
             if (reqRes != null && !reqRes.isEmpty() && reqRes.get(0) != null && reqRes.get(0).request() != null) {
@@ -444,6 +468,8 @@ public class FindingsPanel {
                 String reqText = first.request().toString();
                 String respText = first.response() != null ? first.response().toString() : "";
                 row.put("evidence", LorikeetAPI.formatHttpTraffic(reqText, respText));
+            } else {
+                row.put("evidence", "Observed in Burp Suite: " + asset);
             }
             imported.add(row);
         }
@@ -463,6 +489,14 @@ public class FindingsPanel {
             return "";
         }
         return html.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static String extractCwe(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("CWE-\\d+", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text);
+        return m.find() ? m.group().toUpperCase(Locale.ROOT) : "";
     }
 
     /**
@@ -1259,10 +1293,18 @@ public class FindingsPanel {
         String existingSev = selected.getOrDefault("severity", "medium").toLowerCase(Locale.ROOT);
         sevCombo.setSelectedItem(existingSev);
         JTextField assetField = new JTextField(selected.getOrDefault("affected_asset", ""), 32);
+        JTextField categoryField = new JTextField(selected.getOrDefault("category", ""), 20);
         JTextField cweField = new JTextField(selected.getOrDefault("cwe_id", ""), 14);
-        JTextArea descArea = new JTextArea(selected.getOrDefault("description", ""), 4, 32);
+        JTextArea descArea = new JTextArea(selected.getOrDefault("description", ""), 4, 34);
         descArea.setLineWrap(true);
         descArea.setWrapStyleWord(true);
+        JTextArea remArea = new JTextArea(selected.getOrDefault("remediation", ""), 3, 34);
+        remArea.setLineWrap(true);
+        remArea.setWrapStyleWord(true);
+        String defaultEvidence = selected.getOrDefault("evidence", "");
+        JTextArea evArea = new JTextArea(defaultEvidence, 4, 34);
+        evArea.setLineWrap(true);
+        evArea.setWrapStyleWord(true);
 
         JPanel form = new JPanel(new GridBagLayout());
         GridBagConstraints g = new GridBagConstraints();
@@ -1281,12 +1323,18 @@ public class FindingsPanel {
         g.gridx = 1; form.add(sevCombo, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("Affected Asset:"), g);
         g.gridx = 1; form.add(assetField, g); r++;
+        g.gridx = 0; g.gridy = r; form.add(new JLabel("Category (optional):"), g);
+        g.gridx = 1; form.add(categoryField, g); r++;
         g.gridx = 0; g.gridy = r; form.add(new JLabel("CWE ID (optional):"), g);
         g.gridx = 1; form.add(cweField, g); r++;
         g.gridx = 0; g.gridy = r; g.anchor = GridBagConstraints.NORTHWEST; form.add(new JLabel("Description:"), g);
-        g.gridx = 1; form.add(new JScrollPane(descArea), g);
+        g.gridx = 1; form.add(new JScrollPane(descArea), g); r++;
+        g.gridx = 0; g.gridy = r; g.anchor = GridBagConstraints.NORTHWEST; form.add(new JLabel("Remediation:"), g);
+        g.gridx = 1; form.add(new JScrollPane(remArea), g); r++;
+        g.gridx = 0; g.gridy = r; g.anchor = GridBagConstraints.NORTHWEST; form.add(new JLabel("Evidence:"), g);
+        g.gridx = 1; form.add(new JScrollPane(evArea), g);
 
-        int confirm = JOptionPane.showConfirmDialog(panel, form, "Create Finding in Talon",
+        int confirm = JOptionPane.showConfirmDialog(panel, form, "Push to Talon",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (confirm != JOptionPane.OK_OPTION) {
             return;
@@ -1296,7 +1344,7 @@ public class FindingsPanel {
         String asset = assetField.getText().trim();
         if (title.isEmpty() || asset.isEmpty()) {
             JOptionPane.showMessageDialog(panel, "Title and Affected Asset are required.",
-                    "Create Finding", JOptionPane.WARNING_MESSAGE);
+                    "Push to Talon", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
@@ -1308,9 +1356,13 @@ public class FindingsPanel {
         payload.put("severity", (String) sevCombo.getSelectedItem());
         payload.put("affected_asset", asset);
         payload.put("description", descArea.getText().trim().isEmpty() ? title : descArea.getText().trim());
-        payload.put("evidence", selected.getOrDefault("evidence", "Observed in Burp Suite: " + asset));
-        if (!selected.getOrDefault("remediation", "").isBlank()) {
-            payload.put("remediation", selected.get("remediation"));
+        String evidence = evArea.getText().trim();
+        payload.put("evidence", evidence.isEmpty() ? "Observed in Burp Suite: " + asset : evidence);
+        if (!remArea.getText().trim().isEmpty()) {
+            payload.put("remediation", remArea.getText().trim());
+        }
+        if (!categoryField.getText().trim().isEmpty()) {
+            payload.put("category", categoryField.getText().trim());
         }
         if (!cweField.getText().trim().isEmpty()) {
             payload.put("cwe_id", cweField.getText().trim());
@@ -1404,6 +1456,9 @@ public class FindingsPanel {
                     payload.put("evidence", item.getOrDefault("evidence", "Observed in Burp Suite: " + asset));
                     if (!item.getOrDefault("remediation", "").isBlank()) {
                         payload.put("remediation", item.get("remediation"));
+                    }
+                    if (!item.getOrDefault("category", "").isBlank()) {
+                        payload.put("category", item.get("category"));
                     }
                     if (!item.getOrDefault("cwe_id", "").isBlank()) {
                         payload.put("cwe_id", item.get("cwe_id"));
